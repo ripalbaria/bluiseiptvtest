@@ -133,7 +133,7 @@ object EpgManager {
         if (!epgUrl.startsWith("http://", ignoreCase = true) &&
             !epgUrl.startsWith("https://", ignoreCase = true)
         ) {
-            Log.w(TAG, "Invalid EPG URL scheme: $epgUrl")
+            Log.w(TAG, "Invalid EPG URL scheme: ${PlayerEngine.sanitizeUrlForLog(epgUrl)}")
             return
         }
 
@@ -216,7 +216,7 @@ object EpgManager {
                         }
                     }
 
-                    Log.d(TAG, "Downloading EPG from $epgUrl ...")
+                    Log.d(TAG, "Downloading EPG from ${PlayerEngine.sanitizeUrlForLog(epgUrl)} ...")
                     val body = response.body ?: return@use
 
                     val contentType = response.header("Content-Type", "") ?: ""

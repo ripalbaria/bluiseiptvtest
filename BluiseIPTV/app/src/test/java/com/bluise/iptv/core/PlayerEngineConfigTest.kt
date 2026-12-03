@@ -110,4 +110,27 @@ class PlayerEngineConfigTest {
 
         PlayerEngine.clearProbeCache()
     }
+
+    @Test
+    fun sanitizeUrlForLog_stripsUserInfoQueryAndFragment() {
+        assertEquals(
+            "https://cdn.example.com:8443/live/ch1.m3u8",
+            PlayerEngine.sanitizeUrlForLog(
+                "https://user:secretpass@cdn.example.com:8443/live/ch1.m3u8?token=xyz123#frag"
+            )
+        )
+        assertEquals(
+            "http://192.168.1.10/stream.ts",
+            PlayerEngine.sanitizeUrlForLog("http://token123@192.168.1.10/stream.ts?auth=1")
+        )
+        assertEquals(
+            "https://example.com/guide.xml.gz",
+            PlayerEngine.sanitizeUrlForLog("https://example.com/guide.xml.gz?key=abc")
+        )
+        assertEquals(
+            "http://badhost.test/live path/ch.ts",
+            PlayerEngine.sanitizeUrlForLog("http://user:pw@badhost.test/live path/ch.ts?secret=9#top")
+        )
+        assertEquals("", PlayerEngine.sanitizeUrlForLog("   "))
+    }
 }

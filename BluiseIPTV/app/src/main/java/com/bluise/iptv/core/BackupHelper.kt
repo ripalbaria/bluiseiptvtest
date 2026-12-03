@@ -12,93 +12,79 @@ import java.io.OutputStreamWriter
 
 object BackupHelper {
 
-    // 🔥 TARGETED BACKUP: Sirf aapki 3 specific files save karega
+    internal const val KEY_TYPES = "__types"
+
+    // TARGETED BACKUP: Saves playlists, categories, settings, and per-channel audio sync
     fun backupData(context: Context, uri: Uri) {
         try {
             val masterJson = JSONObject()
 
-            // 1. Save PLAYLISTS (File name: "iptv")
             val playlistPrefs = context.getSharedPreferences("iptv", Context.MODE_PRIVATE)
             if (playlistPrefs.all.isNotEmpty()) {
                 masterJson.put("iptv", prefsToJson(playlistPrefs))
             }
 
-            // 2. Save CATEGORIES/TABS (File name: "iptv_categories")
             val catPrefs = context.getSharedPreferences("iptv_categories", Context.MODE_PRIVATE)
             if (catPrefs.all.isNotEmpty()) {
                 masterJson.put("iptv_categories", prefsToJson(catPrefs))
             }
 
-            // 3. Save SETTINGS (File name: "iptv_settings")
             val settingsPrefs = context.getSharedPreferences("iptv_settings", Context.MODE_PRIVATE)
             if (settingsPrefs.all.isNotEmpty()) {
                 masterJson.put("iptv_settings", prefsToJson(settingsPrefs))
             }
 
-            // 4. Save PER-CHANNEL AUDIO SYNC (File name: "iptv_audio_sync")
             val syncPrefs = context.getSharedPreferences(PlayerEngine.PREFS_AUDIO_SYNC, Context.MODE_PRIVATE)
             if (syncPrefs.all.isNotEmpty()) {
                 masterJson.put("iptv_audio_sync", prefsToJson(syncPrefs))
             }
 
-            // Write to File
-            val outputStream = context.contentResolver.openOutputStream(uri)
-            val writer = OutputStreamWriter(outputStream)
-            writer.write(masterJson.toString())
-            writer.close()
-            outputStream?.close()
+            context.contentResolver.openOutputStream(uri)?.use { outputStream ->
+                OutputStreamWriter(outputStream).use { writer ->
+                    writer.write(masterJson.toString())
+                }
+            }
 
             Toast.makeText(context, "Backup Successful! Saved Playlists & Tabs.", Toast.LENGTH_LONG).show()
-
         } catch (e: Exception) {
             e.printStackTrace()
             Toast.makeText(context, "Backup Failed: ${e.message}", Toast.LENGTH_LONG).show()
         }
     }
 
-    // ♻️ TARGETED RESTORE
+    // TARGETED RESTORE
     fun restoreData(context: Context, uri: Uri): Boolean {
         return try {
-            val inputStream = context.contentResolver.openInputStream(uri)
-            val reader = BufferedReader(InputStreamReader(inputStream))
-            val stringBuilder = StringBuilder()
-            var line: String? = reader.readLine()
-            while (line != null) {
-                stringBuilder.append(line)
-                line = reader.readLine()
-            }
-            reader.close()
-            inputStream?.close()
+            val text = context.contentResolver.openInputStream(uri)?.use { inputStream ->
+                BufferedReader(InputStreamReader(inputStream)).use { reader ->
+                    reader.readText()
+                }
+            } ?: return false
 
-            val masterJson = JSONObject(stringBuilder.toString())
+            val masterJson = JSONObject(text)
 
-            // 1. Restore PLAYLISTS
             if (masterJson.has("iptv")) {
                 val prefs = context.getSharedPreferences("iptv", Context.MODE_PRIVATE)
-                jsonToPrefs(prefs, masterJson.getJSONObject("iptv"))
+                jsonToPrefs(prefs, masterJson.getJSONObject("iptv"), defaultIntToLong = false)
             }
 
-            // 2. Restore CATEGORIES/TABS
             if (masterJson.has("iptv_categories")) {
                 val prefs = context.getSharedPreferences("iptv_categories", Context.MODE_PRIVATE)
-                jsonToPrefs(prefs, masterJson.getJSONObject("iptv_categories"))
+                jsonToPrefs(prefs, masterJson.getJSONObject("iptv_categories"), defaultIntToLong = false)
             }
 
-            // 3. Restore SETTINGS
             if (masterJson.has("iptv_settings")) {
                 val prefs = context.getSharedPreferences("iptv_settings", Context.MODE_PRIVATE)
-                jsonToPrefs(prefs, masterJson.getJSONObject("iptv_settings"))
+                jsonToPrefs(prefs, masterJson.getJSONObject("iptv_settings"), defaultIntToLong = false)
             }
 
-            // 4. Restore PER-CHANNEL AUDIO SYNC
             if (masterJson.has("iptv_audio_sync")) {
                 val prefs = context.getSharedPreferences(PlayerEngine.PREFS_AUDIO_SYNC, Context.MODE_PRIVATE)
-                jsonToPrefs(prefs, masterJson.getJSONObject("iptv_audio_sync"))
+                jsonToPrefs(prefs, masterJson.getJSONObject("iptv_audio_sync"), defaultIntToLong = true)
             }
 
             Toast.makeText(context, "Restore Complete! Restarting...", Toast.LENGTH_LONG).show()
             true
-
         } catch (e: Exception) {
             e.printStackTrace()
             Toast.makeText(context, "Invalid Backup File!", Toast.LENGTH_LONG).show()
@@ -106,52 +92,118 @@ object BackupHelper {
         }
     }
 
-    // --- HELPER FUNCTIONS ---
+    internal fun prefsToJson(prefs: SharedPreferences): JSONObject = mapToBackupJson(prefs.all)
 
-    private fun prefsToJson(prefs: SharedPreferences): JSONObject {
+    internal fun mapToBackupJson(entries: Map<String, Any?>): JSONObject {
         val jsonObject = JSONObject()
-        for ((key, value) in prefs.all) {
+        val typesObject = JSONObject()
+        for ((key, value) in entries) {
+            if (key == KEY_TYPES) continue
             when (value) {
-                is Boolean -> jsonObject.put(key, value)
-                is Float -> jsonObject.put(key, value.toDouble())
-                is Int -> jsonObject.put(key, value)
-                is Long -> jsonObject.put(key, value)
-                is String -> jsonObject.put(key, value)
+                is Boolean -> {
+                    jsonObject.put(key, value)
+                    typesObject.put(key, "Boolean")
+                }
+                is Float -> {
+                    jsonObject.put(key, value.toDouble())
+                    typesObject.put(key, "Float")
+                }
+                is Int -> {
+                    jsonObject.put(key, value)
+                    typesObject.put(key, "Int")
+                }
+                is Long -> {
+                    jsonObject.put(key, value)
+                    typesObject.put(key, "Long")
+                }
+                is String -> {
+                    jsonObject.put(key, value)
+                    typesObject.put(key, "String")
+                }
                 is Set<*> -> {
                     val jsonArray = JSONArray()
                     for (item in value) jsonArray.put(item.toString())
                     jsonObject.put(key, jsonArray)
+                    typesObject.put(key, "StringSet")
                 }
             }
+        }
+        if (typesObject.length() > 0) {
+            jsonObject.put(KEY_TYPES, typesObject)
         }
         return jsonObject
     }
 
-    private fun jsonToPrefs(prefs: SharedPreferences, jsonObject: JSONObject) {
-        val editor = prefs.edit()
-        editor.clear() // Purana data saaf karke naya daalo
-        
+    internal fun jsonToTypedValues(
+        jsonObject: JSONObject,
+        defaultIntToLong: Boolean = false
+    ): Map<String, Any> {
+        val result = LinkedHashMap<String, Any>()
+        val typesObject = jsonObject.optJSONObject(KEY_TYPES)
         val keys = jsonObject.keys()
+
         while (keys.hasNext()) {
             val key = keys.next()
+            if (key == KEY_TYPES) continue
             val value = jsonObject.get(key)
+            val declaredType = typesObject?.optString(key, "") ?: ""
 
+            val resolved: Any? = when (declaredType) {
+                "Boolean" -> value as? Boolean ?: value.toString().toBooleanStrictOrNull()
+                "Int" -> (value as? Number)?.toInt() ?: value.toString().toIntOrNull()
+                "Long" -> (value as? Number)?.toLong() ?: value.toString().toLongOrNull()
+                "Float" -> (value as? Number)?.toFloat() ?: value.toString().toFloatOrNull()
+                "String" -> value.toString()
+                "StringSet" -> parseStringSet(value as? JSONArray)
+                else -> when (value) {
+                    is Boolean -> value
+                    is Int -> if (defaultIntToLong) value.toLong() else value
+                    is Long -> value
+                    is Double -> if (defaultIntToLong) value.toLong() else value.toFloat()
+                    is String -> value
+                    is JSONArray -> parseStringSet(value)
+                    else -> null
+                }
+            }
+
+            if (resolved != null) {
+                result[key] = resolved
+            }
+        }
+        return result
+    }
+
+    private fun parseStringSet(array: JSONArray?): Set<String>? {
+        if (array == null) return null
+        val set = HashSet<String>(array.length())
+        for (i in 0 until array.length()) {
+            set.add(array.getString(i))
+        }
+        return set
+    }
+
+    private fun jsonToPrefs(
+        prefs: SharedPreferences,
+        jsonObject: JSONObject,
+        defaultIntToLong: Boolean
+    ) {
+        val editor = prefs.edit()
+        editor.clear()
+
+        val typedValues = jsonToTypedValues(jsonObject, defaultIntToLong)
+        for ((key, value) in typedValues) {
             when (value) {
                 is Boolean -> editor.putBoolean(key, value)
                 is Int -> editor.putInt(key, value)
                 is Long -> editor.putLong(key, value)
-                is Double -> editor.putFloat(key, value.toFloat())
+                is Float -> editor.putFloat(key, value)
                 is String -> editor.putString(key, value)
-                is JSONArray -> {
-                    val set = HashSet<String>()
-                    for (i in 0 until value.length()) {
-                        set.add(value.getString(i))
-                    }
-                    editor.putStringSet(key, set)
+                is Set<*> -> {
+                    @Suppress("UNCHECKED_CAST")
+                    editor.putStringSet(key, value as Set<String>)
                 }
             }
         }
         editor.apply()
     }
 }
-

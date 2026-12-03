@@ -1,32 +1,20 @@
 package com.bluise.iptv
 
-import android.app.PendingIntent
-import android.app.PictureInPictureParams
-import android.app.RemoteAction
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
-import android.graphics.Typeface
-import android.graphics.drawable.Icon
 import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.os.VibrationAttributes
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
 import android.provider.OpenableColumns
 import android.text.Editable
 import android.text.TextWatcher
 import android.util.Log
-import android.util.Rational
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -37,33 +25,18 @@ import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
-import android.widget.ProgressBar
-import android.widget.RelativeLayout
-import android.widget.SeekBar
-import android.widget.TextView
 import android.widget.Toast
 import android.widget.ViewFlipper
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
-import androidx.annotation.RequiresApi
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.lifecycle.Lifecycle
-import androidx.media3.common.C
-import androidx.media3.common.PlaybackException
-import androidx.media3.common.Player
-import androidx.media3.common.Tracks
-import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -72,14 +45,12 @@ import com.bluise.iptv.core.EpgManager
 import com.bluise.iptv.core.PlayerEngine
 import com.bluise.iptv.ui.ChannelAdapter
 import com.bluise.iptv.ui.GroupFolderAdapter
+import com.bluise.iptv.ui.PipController
+import com.bluise.iptv.ui.PlaybackController
 import com.bluise.iptv.ui.PlayerGestureController
+import com.bluise.iptv.ui.PlayerHudController
 import com.bluise.iptv.ui.PlaylistCategoryController
 import com.bluise.iptv.ui.TrackSyncDialog
-import com.bumptech.glide.Glide
-import com.bumptech.glide.request.RequestOptions
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import java.util.concurrent.Executors
 
 @OptIn(UnstableApi::class)
@@ -87,114 +58,47 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val TAG = "MainActivity"
-        private const val ACTION_PIP_PLAY_PAUSE = "com.bluise.iptv.ACTION_PIP_PLAY_PAUSE"
-        private const val REQUEST_PIP_PLAY_PAUSE = 101
     }
 
-    private val pipReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == ACTION_PIP_PLAY_PAUSE) {
-                togglePlayPause()
-            }
-        }
-    }
+    private var flipper: ViewFlipper? = null
+    private var playerView: PlayerView? = null
+    private var playlistListView: ListView? = null
+    private var channelListView: RecyclerView? = null
+    private var overlayChannelListView: RecyclerView? = null
+    private var btnSettings: Button? = null
+    private var btnShowAll: Button? = null
+    private var btnShowGroups: Button? = null
+    private var searchBar: EditText? = null
 
-    var flipper: ViewFlipper? = null
-    var playerView: PlayerView? = null
-    var playlistListView: ListView? = null
-    var channelListView: RecyclerView? = null
-    var overlayChannelListView: RecyclerView? = null
-    var playerContainer: FrameLayout? = null
-    var controlsContainer: RelativeLayout? = null
+    private var playlistAdapter: ArrayAdapter<String>? = null
+    private var channelAdapter: ChannelAdapter? = null
+    private var overlayAdapter: ChannelAdapter? = null
+    private var groupAdapter: GroupFolderAdapter? = null
 
-    // UI Buttons
-    var btnFullscreen: Button? = null
-    var customSeekbar: SeekBar? = null
-    var updateSeekRunnable: Runnable? = null
-    var tvCurrentTime: TextView? = null
-    var tvTotalDuration: TextView? = null
-    var btnScale: Button? = null
-    var btnQuality: Button? = null
-    var btnBack: Button? = null
-    var btnPlay: Button? = null
-    var btnRew: Button? = null
-    var btnFwd: Button? = null
-    var autoRetryCount = 0
-    var btnSettings: Button? = null
-
-    // Group Filter Buttons
-    var btnShowAll: Button? = null
-    var btnShowGroups: Button? = null
-
-    // EPG OSD Strip
-    var epgStripLayout: LinearLayout? = null
-    var epgChannelLogo: ImageView? = null
-    var epgChannelName: TextView? = null
-    var epgCurrentTime: TextView? = null
-    var epgCurrentProgress: ProgressBar? = null
-    var epgCurrentTitle: TextView? = null
-    var epgNextTime: TextView? = null
-    var epgNextTitle: TextView? = null
-
-    var searchBar: EditText? = null
-    var channelNameOverlay: TextView? = null
-    var debugText: TextView? = null
-    var playlistAdapter: ArrayAdapter<String>? = null
-    var channelAdapter: ChannelAdapter? = null
-    var overlayAdapter: ChannelAdapter? = null
-    var groupAdapter: GroupFolderAdapter? = null
-
-    var player: ExoPlayer? = null
-    var lastPlayedIndex = -1
-    var currentPlayingChannel: Channel? = null
-
-    val channels = ArrayList<Channel>()
-    val allChannels = ArrayList<Channel>()
-    val groupList = ArrayList<String>()
-    var isGroupView = false
-    var currentGroupFilter: String? = null
+    private val channels = ArrayList<Channel>()
+    private val allChannels = ArrayList<Channel>()
+    private val groupList = ArrayList<String>()
+    private var isGroupView = false
+    private var currentGroupFilter: String? = null
     private var currentCategory: String? = null
 
-    var isFullscreen = false
-    var isManualTrackOverride = false
-    var lastErrorTime = 0L
-    var resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-    var isShowingFavorites = false
-    var isProcessing = false
-
-    private var wasPausedByUser = false
-    private var pausedOnStop = false
-    private var pendingFirstFrameHaptic = false
+    private var isFullscreen = false
+    private var isShowingFavorites = false
+    private var isProcessing = false
 
     private lateinit var audioManager: AudioManager
     private lateinit var playlistController: PlaylistCategoryController
-    private var infoText: TextView? = null
+    private lateinit var hudController: PlayerHudController
+    private lateinit var playbackController: PlaybackController
+    private lateinit var pipController: PipController
 
-    private val osdTimeFormat = SimpleDateFormat("h:mm a", Locale.getDefault())
-    val handler = Handler(Looper.getMainLooper())
+    private val handler = Handler(Looper.getMainLooper())
     private var searchRunnable: Runnable? = null
-    private var retryRunnable: Runnable? = null
+    private val executor = Executors.newFixedThreadPool(4)
 
-    val hideControlsRunnable = Runnable {
-        controlsContainer?.visibility = View.GONE
-        debugText?.visibility = View.GONE
-        updateSeekRunnable?.let { handler.removeCallbacks(it) }
-    }
-
-    val hideOverlayRunnable = Runnable {
+    private val hideOverlayRunnable = Runnable {
         overlayChannelListView?.visibility = View.GONE
     }
-
-    val hideInfoRunnable = Runnable { infoText?.visibility = View.GONE }
-    val hideChannelNameRunnable = Runnable { channelNameOverlay?.visibility = View.GONE }
-    private val pipDismissCheckRunnable = Runnable {
-        val inPip = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) isInPictureInPictureMode else false
-        if (!inPip && !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-            pauseForBackground()
-        }
-    }
-
-    val executor = Executors.newFixedThreadPool(4)
 
     private val filePickerLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -249,6 +153,38 @@ class MainActivity : AppCompatActivity() {
 
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         playlistController = PlaylistCategoryController(this, executor)
+        hudController = PlayerHudController(this, handler)
+        pipController = PipController(
+            activity = this,
+            handler = handler,
+            isPlaybackActive = { playbackController.isPlaybackActive() },
+            onTogglePlayPause = { playbackController.togglePlayPause() },
+            onPauseForBackground = { playbackController.pauseForBackground() }
+        )
+        playbackController = PlaybackController(
+            activity = this,
+            handler = handler,
+            playerViewProvider = { playerView },
+            channelsProvider = { channels },
+            allChannelsProvider = { allChannels },
+            onPlayStateChanged = { isActive ->
+                hudController.updatePlayButtonIcon(isActive)
+                pipController.updatePipParamsIfInPip()
+            },
+            onBitrateUpdated = { info -> hudController.showDebugBitrate(info) },
+            onBeforeChannelStart = { ch ->
+                hideOverlayList()
+                hudController.ensureDebugTextAttached()
+                showControls()
+                hudController.showChannelNameOverlay(ch.name)
+                hudController.playerContainer?.visibility = View.VISIBLE
+                btnSettings?.visibility = View.GONE
+                if (TvManager.isTvMode && !isFullscreen) {
+                    toggleFullscreen()
+                }
+            },
+            onScrollChannelIntoView = { index -> channelListView?.smoothScrollToPosition(index) }
+        )
 
         try {
             setContentView(R.layout.activity_main)
@@ -267,7 +203,10 @@ class MainActivity : AppCompatActivity() {
                 if (isShowingFavorites && currentCategory != null) {
                     openCategory(currentCategory!!)
                 }
-                if (TvManager.isTvMode && playlistController.playlists.isNotEmpty() && flipper?.displayedChild == 0) {
+                if (TvManager.isTvMode &&
+                    playlistController.playlists.isNotEmpty() &&
+                    flipper?.displayedChild == 0
+                ) {
                     playlistListView?.post { playlistListView?.requestFocus() }
                 }
             }
@@ -275,35 +214,30 @@ class MainActivity : AppCompatActivity() {
             PlayerGestureController(
                 activity = this,
                 audioManager = audioManager,
-                onShowInfo = { showInfo(it) },
+                onShowInfo = { hudController.showInfo(it) },
                 onSingleTap = {
                     if (overlayChannelListView?.visibility == View.VISIBLE) {
                         hideOverlayList()
-                    } else if (controlsContainer?.visibility == View.VISIBLE) {
-                        controlsContainer?.visibility = View.GONE
+                    } else if (hudController.isControlsVisible()) {
+                        hudController.hideControls()
                     } else {
                         showControls()
                     }
                 }
-            ).attach(playerContainer)
+            ).attach(hudController.playerContainer)
 
             EpgManager.onEpgLoaded = {
                 runOnUiThread {
                     channelAdapter?.notifyDataSetChanged()
                     overlayAdapter?.notifyDataSetChanged()
-                    if (controlsContainer?.visibility == View.VISIBLE) {
-                        updateEpgStrip(currentPlayingChannel)
+                    if (hudController.isControlsVisible()) {
+                        hudController.updateEpgStrip(playbackController.currentPlayingChannel)
                     }
                 }
             }
 
             EpgManager.fetchEpgInBackground(this)
-            ContextCompat.registerReceiver(
-                this,
-                pipReceiver,
-                IntentFilter(ACTION_PIP_PLAY_PAUSE),
-                ContextCompat.RECEIVER_NOT_EXPORTED
-            )
+            pipController.register()
         } catch (t: Throwable) {
             Log.e(TAG, "Initialization failed", t)
             Toast.makeText(this, "Startup error: ${t.message}", Toast.LENGTH_LONG).show()
@@ -312,14 +246,14 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
-        handler.removeCallbacks(pipDismissCheckRunnable)
-        resumeFromBackgroundIfNeeded()
+        pipController.cancelPendingDismissCheck()
+        playbackController.resumeFromBackgroundIfNeeded()
     }
 
     override fun onResume() {
         super.onResume()
-        handler.removeCallbacks(pipDismissCheckRunnable)
-        resumeFromBackgroundIfNeeded()
+        pipController.cancelPendingDismissCheck()
+        playbackController.resumeFromBackgroundIfNeeded()
         PlayerEngine.configureDohFromPrefs(this)
         EpgManager.fetchEpgInBackground(this)
         channelAdapter?.notifyDataSetChanged()
@@ -328,35 +262,13 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
-        handler.removeCallbacks(pipDismissCheckRunnable)
-        pauseForBackground()
-    }
-
-    private fun pauseForBackground() {
-        val p = player ?: return
-        if (p.playWhenReady || p.isPlaying) {
-            pausedOnStop = true
-            p.pause()
-            updatePlayButtonIcon()
-        }
-    }
-
-    private fun resumeFromBackgroundIfNeeded() {
-        if (pausedOnStop && !wasPausedByUser) {
-            pausedOnStop = false
-            player?.let { p ->
-                if (p.playbackState == Player.STATE_IDLE) {
-                    p.prepare()
-                }
-                p.play()
-                updatePlayButtonIcon()
-            }
-        }
+        pipController.cancelPendingDismissCheck()
+        playbackController.pauseForBackground()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (isFullscreen && event.action == KeyEvent.ACTION_DOWN) {
-            val isControlsVisible = controlsContainer?.visibility == View.VISIBLE
+            val isControlsVisible = hudController.isControlsVisible()
             val isOverlayVisible = overlayChannelListView?.visibility == View.VISIBLE
 
             if (isOverlayVisible) {
@@ -380,11 +292,11 @@ class MainActivity : AppCompatActivity() {
                         return true
                     }
                     KeyEvent.KEYCODE_DPAD_LEFT -> {
-                        playPreviousChannel()
+                        playbackController.playPreviousChannel()
                         return true
                     }
                     KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                        playNextChannel()
+                        playbackController.playNextChannel()
                         return true
                     }
                     KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
@@ -392,11 +304,11 @@ class MainActivity : AppCompatActivity() {
                         return true
                     }
                     KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_PAGE_UP -> {
-                        playNextChannel()
+                        playbackController.playNextChannel()
                         return true
                     }
                     KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_PAGE_DOWN -> {
-                        playPreviousChannel()
+                        playbackController.playPreviousChannel()
                         return true
                     }
                 }
@@ -413,11 +325,11 @@ class MainActivity : AppCompatActivity() {
                 }
                 when (event.keyCode) {
                     KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_PAGE_UP -> {
-                        playNextChannel()
+                        playbackController.playNextChannel()
                         return true
                     }
                     KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_PAGE_DOWN -> {
-                        playPreviousChannel()
+                        playbackController.playPreviousChannel()
                         return true
                     }
                 }
@@ -427,13 +339,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showOverlayList() {
-        controlsContainer?.visibility = View.GONE
+        hudController.hideControls()
         overlayChannelListView?.visibility = View.VISIBLE
         if (overlayChannelListView?.adapter != overlayAdapter) {
             overlayChannelListView?.adapter = overlayAdapter
         }
 
-        val currentIndex = channels.indexOf(currentPlayingChannel).coerceAtLeast(0)
+        val currentIndex = channels.indexOf(playbackController.currentPlayingChannel).coerceAtLeast(0)
         if (channels.isNotEmpty()) {
             (overlayChannelListView?.layoutManager as? LinearLayoutManager)
                 ?.scrollToPositionWithOffset(currentIndex, 0)
@@ -454,62 +366,9 @@ class MainActivity : AppCompatActivity() {
         handler.removeCallbacks(hideOverlayRunnable)
     }
 
-    private fun showInfo(text: String) {
-        infoText?.text = text
-        infoText?.visibility = View.VISIBLE
-        infoText?.bringToFront()
-        handler.removeCallbacks(hideInfoRunnable)
-        handler.postDelayed(hideInfoRunnable, 1500)
-    }
-
-    private fun showChannelNameOverlay(name: String) {
-        channelNameOverlay?.text = name
-        channelNameOverlay?.visibility = View.VISIBLE
-        channelNameOverlay?.bringToFront()
-        handler.removeCallbacks(hideChannelNameRunnable)
-        handler.postDelayed(hideChannelNameRunnable, 1000)
-    }
-
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        val p = player
-        if (p != null && (p.isPlaying || p.playWhenReady) && flipper?.displayedChild == 1) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                runCatching {
-                    enterPictureInPictureMode(buildPipParams())
-                }
-            }
-        }
-    }
-
-    @RequiresApi(Build.VERSION_CODES.O)
-    private fun buildPipParams(): PictureInPictureParams {
-        val p = player
-        val isActive = p != null && (p.isPlaying || p.playWhenReady)
-        val iconRes = if (isActive) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
-        val label = if (isActive) "Pause" else "Play"
-        val pendingIntent = PendingIntent.getBroadcast(
-            this,
-            REQUEST_PIP_PLAY_PAUSE,
-            Intent(ACTION_PIP_PLAY_PAUSE).setPackage(packageName),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val action = RemoteAction(
-            Icon.createWithResource(this, iconRes),
-            label,
-            label,
-            pendingIntent
-        )
-        return PictureInPictureParams.Builder()
-            .setAspectRatio(Rational(16, 9))
-            .setActions(listOf(action))
-            .build()
-    }
-
-    private fun updatePipParamsIfInPip() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode) {
-            runCatching { setPictureInPictureParams(buildPipParams()) }
-        }
+        pipController.onUserLeaveHint(isChannelScreenVisible = flipper?.displayedChild == 1)
     }
 
     override fun onPictureInPictureModeChanged(
@@ -517,54 +376,43 @@ class MainActivity : AppCompatActivity() {
         newConfig: Configuration
     ) {
         super.onPictureInPictureModeChanged(isInPiP, newConfig)
-        if (isInPiP) {
-            handler.removeCallbacks(pipDismissCheckRunnable)
-            controlsContainer?.visibility = View.GONE
-            epgStripLayout?.visibility = View.GONE
-            hideOverlayList()
-            infoText?.visibility = View.GONE
-            channelNameOverlay?.visibility = View.GONE
-            searchBar?.visibility = View.GONE
-            channelListView?.visibility = View.GONE
-            playlistListView?.visibility = View.GONE
-            findViewById<View>(R.id.groupFilterBar)?.visibility = View.GONE
-            playerContainer?.layoutParams?.height = ViewGroup.LayoutParams.MATCH_PARENT
-            updatePlayerMargins(true)
-            supportActionBar?.hide()
-            updateSettingsButtonVisibility()
-        } else {
-            if (!isFullscreen) {
-                playerContainer?.layoutParams?.height =
-                    (250 * resources.displayMetrics.density).toInt()
-                channelListView?.visibility = View.VISIBLE
-                searchBar?.visibility = View.VISIBLE
-                if (currentCategory == null) {
-                    findViewById<View>(R.id.groupFilterBar)?.visibility = View.VISIBLE
-                }
-                playlistListView?.visibility = View.VISIBLE
-                updatePlayerMargins(false)
-                showSystemUI()
+        pipController.handlePipModeChanged(
+            isInPiP = isInPiP,
+            newConfig = newConfig,
+            onEnterPipUi = {
+                hudController.hideOverlaysForPip()
+                hideOverlayList()
+                searchBar?.visibility = View.GONE
+                channelListView?.visibility = View.GONE
+                playlistListView?.visibility = View.GONE
+                findViewById<View>(R.id.groupFilterBar)?.visibility = View.GONE
+                hudController.playerContainer?.layoutParams?.height =
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                updatePlayerMargins(true)
                 updateSettingsButtonVisibility()
-            }
-            if (lifecycle.currentState == Lifecycle.State.CREATED) {
-                // PiP window dismissed (X button) -> stop audio immediately
-                pauseForBackground()
-            } else {
-                // If OEM delays CREATED/onStop during PiP dismiss, pause within 200ms unless resumed
-                handler.removeCallbacks(pipDismissCheckRunnable)
-                handler.postDelayed(pipDismissCheckRunnable, 200)
-                showControls()
-            }
-        }
+            },
+            onExitPipUi = {
+                if (!isFullscreen) {
+                    hudController.playerContainer?.layoutParams?.height =
+                        (250 * resources.displayMetrics.density).toInt()
+                    channelListView?.visibility = View.VISIBLE
+                    searchBar?.visibility = View.VISIBLE
+                    if (currentCategory == null) {
+                        findViewById<View>(R.id.groupFilterBar)?.visibility = View.VISIBLE
+                    }
+                    playlistListView?.visibility = View.VISIBLE
+                    updatePlayerMargins(false)
+                    showSystemUI()
+                    updateSettingsButtonVisibility()
+                }
+            },
+            onShowControls = { showControls() }
+        )
     }
 
     private fun updateSettingsButtonVisibility() {
-        val isInPiP = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            isInPictureInPictureMode
-        } else false
-
         btnSettings?.visibility = when {
-            isInPiP -> View.GONE
+            pipController.isInPictureInPictureMode() -> View.GONE
             isFullscreen -> View.GONE
             flipper?.displayedChild == 1 -> View.GONE
             flipper?.displayedChild == 0 -> View.VISIBLE
@@ -590,26 +438,39 @@ class MainActivity : AppCompatActivity() {
         if (hasFocus && isFullscreen) hideSystemUI()
     }
 
-    fun setupUI() {
+    private fun setupUI() {
         flipper = findViewById(R.id.viewFlipper)
         playerView = findViewById(R.id.playerView)
         playlistListView = findViewById(R.id.playlistListView)
         channelListView = findViewById(R.id.channelListView)
         overlayChannelListView = findViewById(R.id.overlayChannelListView)
-        playerContainer = findViewById(R.id.playerContainer)
-        controlsContainer = findViewById(R.id.controlsContainer)
-
         btnShowAll = findViewById(R.id.btnShowAll)
         btnShowGroups = findViewById(R.id.btnShowGroups)
+        searchBar = findViewById(R.id.searchBar)
 
-        epgStripLayout = findViewById(R.id.epg_strip_layout)
-        epgChannelLogo = findViewById(R.id.epg_channel_logo)
-        epgChannelName = findViewById(R.id.epg_channel_name)
-        epgCurrentTime = findViewById(R.id.epg_current_time)
-        epgCurrentProgress = findViewById(R.id.epg_current_progress)
-        epgCurrentTitle = findViewById(R.id.epg_current_title)
-        epgNextTime = findViewById(R.id.epg_next_time)
-        epgNextTitle = findViewById(R.id.epg_next_title)
+        hudController.bind(
+            playerView = playerView,
+            playerProvider = { playbackController.player },
+            channelProvider = { playbackController.currentPlayingChannel },
+            isFullscreenProvider = { isFullscreen },
+            onSeekTo = { playbackController.seekTo(it) },
+            onToggleFullscreen = { toggleFullscreen() },
+            onOpenTrackDialog = {
+                TrackSyncDialog.show(
+                    this,
+                    playbackController.player,
+                    playbackController.currentPlayingChannel,
+                    TvManager.isTvMode
+                ) { manual ->
+                    playbackController.isManualTrackOverride = manual
+                }
+            },
+            onTogglePlayPause = { playbackController.togglePlayPause() },
+            onPrevChannel = { playbackController.playPreviousChannel() },
+            onNextChannel = { playbackController.playNextChannel() },
+            onCycleResizeMode = { playbackController.cycleResizeMode() },
+            onBackPressed = { onBackPressedDispatcher.onBackPressed() }
+        )
 
         channelListView?.layoutManager = LinearLayoutManager(this)
         channelListView?.itemAnimator = null
@@ -627,12 +488,12 @@ class MainActivity : AppCompatActivity() {
 
         channelAdapter = ChannelAdapter(
             isTvMode = TvManager.isTvMode,
-            onChannelClick = { playChannel(it) },
+            onChannelClick = { playbackController.playChannel(it) },
             onChannelLongClick = onChannelLongClick
         )
         overlayAdapter = ChannelAdapter(
             isTvMode = TvManager.isTvMode,
-            onChannelClick = { playChannel(it) },
+            onChannelClick = { playbackController.playChannel(it) },
             onChannelLongClick = onChannelLongClick
         )
         groupAdapter = GroupFolderAdapter(TvManager.isTvMode) { groupName ->
@@ -643,7 +504,6 @@ class MainActivity : AppCompatActivity() {
         overlayChannelListView?.adapter = overlayAdapter
 
         if (TvManager.isTvMode) {
-            playerContainer?.visibility = View.GONE
             playlistListView?.isFocusable = true
             channelListView?.isFocusable = true
             playlistListView?.itemsCanFocus = true
@@ -652,39 +512,6 @@ class MainActivity : AppCompatActivity() {
             btnShowAll?.isFocusable = true
             btnShowGroups?.isFocusable = true
         }
-
-        infoText = TextView(this).apply {
-            setTextColor(Color.YELLOW)
-            textSize = 36f
-            typeface = Typeface.DEFAULT_BOLD
-            setShadowLayer(10f, 0f, 0f, Color.BLACK)
-            gravity = Gravity.CENTER
-            visibility = View.GONE
-        }
-        playerContainer?.addView(
-            infoText,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT
-            ).apply { gravity = Gravity.CENTER }
-        )
-
-        channelNameOverlay = TextView(this).apply {
-            setTextColor(Color.WHITE)
-            textSize = 18f
-            setTypeface(null, Typeface.BOLD)
-            setPadding(30, 15, 30, 15)
-            setBackgroundColor(Color.parseColor("#80000000"))
-            gravity = Gravity.CENTER
-            visibility = View.GONE
-        }
-        playerContainer?.addView(
-            channelNameOverlay,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT
-            ).apply { gravity = Gravity.CENTER }
-        )
 
         btnSettings = Button(this).apply {
             text = "\u2699"
@@ -711,23 +538,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        btnFullscreen = findViewById(R.id.btnFullscreen)
-        btnScale = findViewById(R.id.btnScale)
-        btnQuality = findViewById(R.id.btnQuality)
-        btnBack = findViewById(R.id.btnBackToPlaylists)
-        btnPlay = findViewById(R.id.btnPlay)
-        btnRew = findViewById(R.id.btnRew)
-        btnFwd = findViewById(R.id.btnFwd)
-
-        customSeekbar = findViewById(R.id.customSeekbar)
-        tvCurrentTime = findViewById(R.id.tvCurrentTime)
-        tvTotalDuration = findViewById(R.id.tvTotalDuration)
-
-        setupSeekBar()
-
-        searchBar = findViewById(R.id.searchBar)
         val btnAdd = findViewById<Button>(R.id.btnAddPlaylist)
-
         val t1 = findViewById<Button>(R.id.tabMovie)
         val t2 = findViewById<Button>(R.id.tabEnt)
         val t3 = findViewById<Button>(R.id.tabInfo)
@@ -745,120 +556,11 @@ class MainActivity : AppCompatActivity() {
 
         TvManager.applyFocusEffect(
             t1, t2, t3, t4, t5, t6,
-            btnPlay!!, btnRew!!, btnFwd!!,
-            btnFullscreen!!, btnScale!!, btnQuality!!, btnBack!!
+            hudController.btnBack!!, btnShowAll!!, btnShowGroups!!
         )
-        TvManager.applyFocusEffect(btnShowAll!!, btnShowGroups!!)
-
-        if (TvManager.isTvMode) {
-            btnScale?.nextFocusRightId = R.id.btnRew
-            btnRew?.nextFocusLeftId = R.id.btnScale
-            btnRew?.nextFocusRightId = R.id.btnPlay
-            btnPlay?.nextFocusLeftId = R.id.btnRew
-            btnPlay?.nextFocusRightId = R.id.btnFwd
-            btnFwd?.nextFocusLeftId = R.id.btnPlay
-            btnFwd?.nextFocusRightId = R.id.btnQuality
-            btnQuality?.nextFocusLeftId = R.id.btnFwd
-            btnQuality?.nextFocusRightId = R.id.btnFullscreen
-            btnFullscreen?.nextFocusLeftId = R.id.btnQuality
-
-            listOf(btnScale, btnRew, btnPlay, btnFwd, btnQuality, btnFullscreen).forEach {
-                it?.nextFocusDownId = R.id.customSeekbar
-            }
-            customSeekbar?.nextFocusUpId = R.id.btnPlay
-        }
-
-        playerView?.useController = false
-        playerView?.setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
 
         setupPlaylistListView(btnAdd)
         setupSearchAndNavigation()
-        setupPlayerButtons()
-    }
-
-    private fun setupSeekBar() {
-        var isUserSeeking = false
-        var isTouchSeeking = false
-        var remoteSeekRunnable: Runnable? = null
-
-        customSeekbar?.setOnFocusChangeListener { v, hasFocus ->
-            if (hasFocus) {
-                v.scaleY = 1.6f
-                v.setBackgroundColor(Color.parseColor("#33FFC107"))
-            } else {
-                v.scaleY = 1.0f
-                v.setBackgroundColor(Color.TRANSPARENT)
-            }
-        }
-
-        customSeekbar?.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                if (fromUser) {
-                    tvCurrentTime?.text = formatTime(progress.toLong())
-                    if (!isTouchSeeking) {
-                        isUserSeeking = true
-                        handler.removeCallbacks(hideControlsRunnable)
-                        handler.postDelayed(hideControlsRunnable, 7000)
-
-                        remoteSeekRunnable?.let { handler.removeCallbacks(it) }
-                        remoteSeekRunnable = Runnable {
-                            player?.seekTo(progress.toLong())
-                            isUserSeeking = false
-                        }
-                        handler.postDelayed(remoteSeekRunnable!!, 500)
-                    }
-                }
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar?) {
-                isTouchSeeking = true
-                isUserSeeking = true
-                handler.removeCallbacks(hideControlsRunnable)
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar?) {
-                isTouchSeeking = false
-                isUserSeeking = false
-                if (seekBar != null) {
-                    player?.seekTo(seekBar.progress.toLong())
-                }
-                showControls()
-            }
-        })
-
-        updateSeekRunnable = object : Runnable {
-            override fun run() {
-                val p = player
-                if (p != null && controlsContainer?.visibility == View.VISIBLE) {
-                    val duration = p.duration
-                    val position = p.currentPosition
-
-                    if (duration > 0 && duration != C.TIME_UNSET) {
-                        val safeDuration = duration.coerceAtMost(Int.MAX_VALUE.toLong())
-                        val safePosition = position.coerceIn(0L, safeDuration)
-                        customSeekbar?.max = safeDuration.toInt()
-                        customSeekbar?.keyProgressIncrement = 10_000
-                        customSeekbar?.isEnabled = true
-                        customSeekbar?.isFocusable = TvManager.isTvMode
-                        tvTotalDuration?.text = formatTime(safeDuration)
-                        if (!isUserSeeking) {
-                            customSeekbar?.progress = safePosition.toInt()
-                            tvCurrentTime?.text = formatTime(safePosition)
-                        }
-                    } else {
-                        customSeekbar?.progress = 0
-                        customSeekbar?.isEnabled = false
-                        customSeekbar?.isFocusable = false
-                        tvTotalDuration?.text = "00:00"
-                        tvCurrentTime?.text = "00:00"
-                    }
-
-                    updateEpgStrip(currentPlayingChannel)
-                    handler.removeCallbacks(this)
-                    handler.postDelayed(this, 1000)
-                }
-            }
-        }
     }
 
     private fun setupPlaylistListView(btnAdd: Button?) {
@@ -937,6 +639,7 @@ class MainActivity : AppCompatActivity() {
                 searchRunnable = Runnable { filterChannels(s.toString()) }
                 handler.postDelayed(searchRunnable!!, 300)
             }
+
             override fun afterTextChanged(s: Editable?) {}
         })
 
@@ -962,7 +665,7 @@ class MainActivity : AppCompatActivity() {
                         updateSettingsButtonVisibility()
 
                         if (TvManager.isTvMode) {
-                            playerContainer?.visibility = View.GONE
+                            hudController.playerContainer?.visibility = View.GONE
                             playlistListView?.post {
                                 if ((playlistListView?.childCount ?: 0) > 0) {
                                     playlistListView?.getChildAt(0)?.requestFocus()
@@ -978,59 +681,11 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        btnBack?.setOnClickListener { onBackPressedDispatcher.onBackPressed() }
         btnShowAll?.setOnClickListener { showAllChannels() }
         btnShowGroups?.setOnClickListener { showGroupFolders() }
     }
 
-    private fun setupPlayerButtons() {
-        btnFullscreen?.setOnClickListener { toggleFullscreen(); showControls() }
-        btnQuality?.setOnClickListener {
-            TrackSyncDialog.show(this, player, currentPlayingChannel, TvManager.isTvMode) { manual ->
-                isManualTrackOverride = manual
-            }
-            showControls()
-        }
-
-        btnPlay?.setOnClickListener {
-            togglePlayPause()
-            showControls()
-        }
-
-        btnRew?.setOnClickListener { playPreviousChannel(); showControls() }
-        btnFwd?.setOnClickListener { playNextChannel(); showControls() }
-
-        btnScale?.setOnClickListener {
-            showControls()
-            if (playerView != null) {
-                resizeMode = when (resizeMode) {
-                    AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-                    AspectRatioFrameLayout.RESIZE_MODE_FILL -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                    else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-                }
-                playerView?.resizeMode = resizeMode
-            }
-        }
-
-        val controlFocusListener = View.OnFocusChangeListener { v, hasFocus ->
-            if (hasFocus) {
-                v.scaleX = 1.3f
-                v.scaleY = 1.3f
-                (v as? Button)?.setTextColor(Color.parseColor("#FFC107"))
-                v.setBackgroundColor(Color.TRANSPARENT)
-            } else {
-                v.scaleX = 1.0f
-                v.scaleY = 1.0f
-                (v as? Button)?.setTextColor(Color.WHITE)
-                v.setBackgroundColor(Color.TRANSPARENT)
-            }
-        }
-        listOf(btnPlay, btnRew, btnFwd, btnScale, btnQuality, btnFullscreen).forEach {
-            it?.onFocusChangeListener = controlFocusListener
-        }
-    }
-
-    fun showAllChannels() {
+    private fun showAllChannels() {
         isGroupView = false
         currentGroupFilter = null
 
@@ -1047,7 +702,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    fun showGroupFolders() {
+    private fun showGroupFolders() {
         isGroupView = true
         currentGroupFilter = null
 
@@ -1062,7 +717,7 @@ class MainActivity : AppCompatActivity() {
         channelListView?.adapter = groupAdapter
     }
 
-    fun loadGroupChannels(groupName: String) {
+    private fun loadGroupChannels(groupName: String) {
         isGroupView = false
         currentGroupFilter = groupName
 
@@ -1078,7 +733,7 @@ class MainActivity : AppCompatActivity() {
         isShowingFavorites = true
 
         if (TvManager.isTvMode) {
-            playerContainer?.visibility = View.GONE
+            hudController.playerContainer?.visibility = View.GONE
         }
 
         updateSettingsButtonVisibility()
@@ -1108,8 +763,8 @@ class MainActivity : AppCompatActivity() {
         overlayAdapter?.submitList(channels)
     }
 
-    fun updatePlayerMargins(isFull: Boolean) {
-        val container = findViewById<FrameLayout>(R.id.playerContainer) ?: return
+    private fun updatePlayerMargins(isFull: Boolean) {
+        val container = hudController.playerContainer ?: findViewById(R.id.playerContainer) ?: return
         val params = container.layoutParams as LinearLayout.LayoutParams
         val density = resources.displayMetrics.density
         val topMargin = if (isFull) 0 else (45 * density).toInt()
@@ -1117,280 +772,17 @@ class MainActivity : AppCompatActivity() {
         container.layoutParams = params
     }
 
-    fun showControls() {
-        controlsContainer?.visibility = View.VISIBLE
-        debugText?.visibility = View.VISIBLE
-
-        handler.removeCallbacks(hideControlsRunnable)
-        handler.postDelayed(hideControlsRunnable, 7000)
-
-        updateSeekRunnable?.let {
-            handler.removeCallbacks(it)
-            handler.post(it)
-        }
-
-        if (TvManager.isTvMode) {
-            if (isFullscreen) {
-                val current = currentFocus
-                if (current != btnPlay && current != btnRew && current != btnFwd &&
-                    current != btnScale && current != btnQuality && current != btnFullscreen &&
-                    current != customSeekbar
-                ) {
-                    btnPlay?.requestFocus()
-                }
-            } else if (currentFocus == null) {
-                when (flipper?.displayedChild) {
-                    1 -> channelListView?.requestFocus()
-                    0 -> playlistListView?.requestFocus()
-                    else -> btnPlay?.requestFocus()
-                }
+    private fun showControls() {
+        hudController.showControls {
+            when (flipper?.displayedChild) {
+                1 -> channelListView?.requestFocus()
+                0 -> playlistListView?.requestFocus()
+                else -> hudController.btnPlay?.requestFocus()
             }
         }
     }
 
-    fun playChannel(channel: Channel) {
-        if (channel.url.isEmpty()) return
-
-        hideOverlayList()
-
-        isManualTrackOverride = false
-        wasPausedByUser = false
-        pausedOnStop = false
-        pendingFirstFrameHaptic = true
-        lastErrorTime = 0L
-        autoRetryCount = 0
-
-        retryRunnable?.let { handler.removeCallbacks(it) }
-        retryRunnable = null
-
-        try {
-            currentPlayingChannel = channel
-            lastPlayedIndex = allChannels.indexOf(channel)
-
-            if (debugText == null && playerContainer != null) {
-                debugText = TextView(this).apply {
-                    setTextColor(Color.parseColor("#90EE90"))
-                    textSize = 14f
-                    setTypeface(null, Typeface.BOLD)
-                    setShadowLayer(5f, 0f, 0f, Color.BLACK)
-                    visibility = View.GONE
-                }
-                val params = FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    FrameLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    gravity = Gravity.TOP or Gravity.START
-                    setMargins(20, 20, 0, 0)
-                }
-                playerContainer?.addView(debugText, params)
-            }
-
-            if (player == null) {
-                player = PlayerEngine.createPlayer(this)
-                playerView?.player = player
-                playerView?.controllerAutoShow = false
-
-                player?.addListener(object : Player.Listener {
-                    override fun onIsPlayingChanged(isPlaying: Boolean) {
-                        updatePlayButtonIcon()
-                        playerView?.keepScreenOn = isPlaying
-                    }
-
-                    override fun onPlaybackStateChanged(playbackState: Int) {
-                        updatePlayButtonIcon()
-                    }
-
-                    override fun onRenderedFirstFrame() {
-                        if (pendingFirstFrameHaptic) {
-                            pendingFirstFrameHaptic = false
-                            triggerFirstFrameHaptic()
-                        }
-                    }
-
-                    override fun onPlayerError(error: PlaybackException) {
-                        playerView?.post {
-                            playerView?.findViewById<TextView>(
-                                androidx.media3.ui.R.id.exo_error_message
-                            )?.visibility = View.GONE
-                        }
-                        val errorDetail = error.cause?.message ?: error.errorCodeName
-                        val maxRetries = 3
-
-                        if (autoRetryCount < maxRetries) {
-                            autoRetryCount++
-                            Toast.makeText(
-                                this@MainActivity,
-                                "Network drop... Retrying ($autoRetryCount/$maxRetries)",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                            retryRunnable = Runnable {
-                                if (player != null && !wasPausedByUser) {
-                                    player?.prepare()
-                                    player?.playWhenReady = true
-                                }
-                                retryRunnable = null
-                            }
-                            handler.postDelayed(retryRunnable!!, 2000)
-                        } else {
-                            val currentTime = System.currentTimeMillis()
-                            if (currentTime - lastErrorTime > 10000) {
-                                lastErrorTime = currentTime
-                                Toast.makeText(
-                                    this@MainActivity,
-                                    "Stream Offline: $errorDetail",
-                                    Toast.LENGTH_LONG
-                                ).show()
-                            }
-                        }
-                    }
-
-                    override fun onEvents(eventPlayer: Player, events: Player.Events) {
-                        if (events.contains(Player.EVENT_VIDEO_SIZE_CHANGED) ||
-                            events.contains(Player.EVENT_TRACKS_CHANGED)
-                        ) {
-                            val format = (eventPlayer as? ExoPlayer)?.videoFormat ?: return
-                            var br = if (format.bitrate > 0) format.bitrate / 1000 else 0
-                            if (br == 0) {
-                                br = resolveBitrateFromTracks(eventPlayer, format.id, format.width, format.height)
-                            }
-                            val info = "${format.width}x${format.height} | ${br}kbps"
-                            if (info.isNotEmpty() && debugText?.text != info) {
-                                runOnUiThread {
-                                    debugText?.text = info
-                                    debugText?.visibility = View.VISIBLE
-                                    handler.removeCallbacks(hideControlsRunnable)
-                                    handler.postDelayed(hideControlsRunnable, 3000)
-                                }
-                            }
-                        }
-                    }
-
-                    override fun onTracksChanged(tracks: Tracks) {
-                        if (isManualTrackOverride) return
-                        val prefs = getSharedPreferences(PlayerEngine.PREFS_SETTINGS, Context.MODE_PRIVATE)
-                        val videoMode = prefs.getInt("video_mode", 0)
-                        if (videoMode != 1 && videoMode != 2) return
-
-                        var targetBitrate = if (videoMode == 1) Int.MAX_VALUE else -1
-                        var targetGroupIndex = -1
-                        var targetTrackIndex = -1
-
-                        for (i in 0 until tracks.groups.size) {
-                            val group = tracks.groups[i]
-                            if (group.type == C.TRACK_TYPE_VIDEO) {
-                                for (j in 0 until group.length) {
-                                    val bit = group.getTrackFormat(j).bitrate
-                                    if (bit > 0) {
-                                        if ((videoMode == 1 && bit < targetBitrate) ||
-                                            (videoMode == 2 && bit > targetBitrate)
-                                        ) {
-                                            targetBitrate = bit
-                                            targetGroupIndex = i
-                                            targetTrackIndex = j
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        if (targetGroupIndex != -1 && targetTrackIndex != -1) {
-                            val targetGroup = tracks.groups[targetGroupIndex].mediaTrackGroup
-                            val currentParams = player!!.trackSelectionParameters
-                            val overrideConfig = currentParams.overrides[targetGroup]
-                            val isAlreadyLocked = overrideConfig != null &&
-                                overrideConfig.trackIndices.contains(targetTrackIndex)
-
-                            if (!isAlreadyLocked) {
-                                val builder = currentParams.buildUpon()
-                                builder.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-                                builder.setOverrideForType(TrackSelectionOverride(targetGroup, targetTrackIndex))
-                                player!!.trackSelectionParameters = builder.build()
-                            }
-                        }
-                    }
-                })
-            }
-
-            val channelPrefs = getSharedPreferences(PlayerEngine.PREFS_SETTINGS, Context.MODE_PRIVATE)
-            val videoMode = channelPrefs.getInt("video_mode", 0)
-
-            val trackBuilder = player!!.trackSelectionParameters.buildUpon()
-            trackBuilder.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-            trackBuilder.setPreferredAudioLanguages("hi", "en")
-            trackBuilder.setForceHighestSupportedBitrate(videoMode == 2)
-            player!!.trackSelectionParameters = trackBuilder.build()
-
-            PlayerEngine.playChannel(this, player!!, channel)
-
-            showControls()
-            showChannelNameOverlay(channel.name)
-            playerContainer?.visibility = View.VISIBLE
-            btnSettings?.visibility = View.GONE
-            if (TvManager.isTvMode && !isFullscreen) {
-                toggleFullscreen()
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to play channel ${channel.name}", e)
-        }
-    }
-
-    private fun togglePlayPause() {
-        val p = player ?: return
-        if (p.isPlaying || p.playWhenReady) {
-            wasPausedByUser = true
-            p.pause()
-        } else {
-            wasPausedByUser = false
-            if (p.playbackState == Player.STATE_IDLE) {
-                p.prepare()
-            }
-            p.play()
-        }
-        updatePlayButtonIcon()
-        updatePipParamsIfInPip()
-    }
-
-    private fun updatePlayButtonIcon() {
-        val p = player
-        val active = p != null && (p.isPlaying || (p.playWhenReady && p.playbackState == Player.STATE_BUFFERING))
-        btnPlay?.text = if (active) "||" else "▶"
-        updatePipParamsIfInPip()
-    }
-
-    private fun resolveBitrateFromTracks(
-        eventPlayer: Player,
-        formatId: String?,
-        width: Int,
-        height: Int
-    ): Int {
-        if (formatId != null) {
-            for (group in eventPlayer.currentTracks.groups) {
-                if (group.type == C.TRACK_TYPE_VIDEO) {
-                    for (i in 0 until group.length) {
-                        val tFormat = group.getTrackFormat(i)
-                        if (tFormat.id == formatId && tFormat.bitrate > 0) {
-                            return tFormat.bitrate / 1000
-                        }
-                    }
-                }
-            }
-        }
-        for (group in eventPlayer.currentTracks.groups) {
-            if (group.type == C.TRACK_TYPE_VIDEO && group.isSelected) {
-                for (i in 0 until group.length) {
-                    if (group.isTrackSelected(i)) {
-                        val tFormat = group.getTrackFormat(i)
-                        if (tFormat.width == width && tFormat.height == height && tFormat.bitrate > 0) {
-                            return tFormat.bitrate / 1000
-                        }
-                    }
-                }
-            }
-        }
-        return 0
-    }
-
-    fun loadChannels(m3uUrl: String) {
+    private fun loadChannels(m3uUrl: String) {
         if (m3uUrl.startsWith("app://")) {
             val packageName = m3uUrl.substring(6)
             val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
@@ -1404,8 +796,8 @@ class MainActivity : AppCompatActivity() {
 
         playlistController.loadSinglePlaylist(m3uUrl) { newChannels ->
             if (TvManager.isTvMode) {
-                playerContainer?.visibility = View.GONE
-                playerContainer?.layoutParams?.height = 0
+                hudController.playerContainer?.visibility = View.GONE
+                hudController.playerContainer?.layoutParams?.height = 0
             }
 
             updateSettingsButtonVisibility()
@@ -1431,7 +823,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    fun filterChannels(query: String) {
+    private fun filterChannels(query: String) {
         val lower = query.lowercase()
         channels.clear()
         if (lower.isEmpty()) {
@@ -1450,90 +842,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    fun releasePlayer() {
-        wasPausedByUser = false
-        pausedOnStop = false
-        pendingFirstFrameHaptic = false
-
-        retryRunnable?.let { handler.removeCallbacks(it) }
-        retryRunnable = null
-
-        updateSeekRunnable?.let { handler.removeCallbacks(it) }
-        handler.removeCallbacks(hideControlsRunnable)
+    private fun releasePlayer() {
+        playbackController.release()
+        hudController.clearCallbacks()
         handler.removeCallbacks(hideOverlayRunnable)
-        handler.removeCallbacks(hideInfoRunnable)
-        handler.removeCallbacks(hideChannelNameRunnable)
-        handler.removeCallbacks(pipDismissCheckRunnable)
-
-        player?.release()
-        player = null
-        PlayerEngine.release()
+        pipController.cancelPendingDismissCheck()
     }
 
-    private fun triggerFirstFrameHaptic() {
-        if (TvManager.isTvMode) return
-        runCatching {
-            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
-            } else {
-                @Suppress("DEPRECATION")
-                getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-            } ?: return
-
-            if (!vibrator.hasVibrator()) return
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val amplitude = if (vibrator.hasAmplitudeControl()) 255 else VibrationEffect.DEFAULT_AMPLITUDE
-                val effect = VibrationEffect.createOneShot(5L, amplitude)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    val attrs = VibrationAttributes.Builder()
-                        .setUsage(VibrationAttributes.USAGE_TOUCH)
-                        .build()
-                    vibrator.vibrate(effect, attrs)
-                } else {
-                    vibrator.vibrate(effect)
-                }
-            } else {
-                @Suppress("DEPRECATION")
-                vibrator.vibrate(5L)
-            }
-        }
-    }
-
-    private fun playNextChannel() {
-        if (channels.isEmpty()) return
-        val currentIndex = resolveCurrentChannelIndex()
-        val nextIndex = if (currentIndex != -1 && currentIndex < channels.size - 1) currentIndex + 1 else 0
-        playChannel(channels[nextIndex])
-        channelListView?.smoothScrollToPosition(nextIndex)
-    }
-
-    private fun playPreviousChannel() {
-        if (channels.isEmpty()) return
-        val currentIndex = resolveCurrentChannelIndex()
-        val prevIndex = if (currentIndex > 0) currentIndex - 1 else channels.size - 1
-        playChannel(channels[prevIndex])
-        channelListView?.smoothScrollToPosition(prevIndex)
-    }
-
-    private fun resolveCurrentChannelIndex(): Int {
-        val idx = channels.indexOf(currentPlayingChannel)
-        if (idx != -1) return idx
-        val currentUrl = player?.currentMediaItem?.localConfiguration?.uri?.toString() ?: ""
-        return channels.indexOfFirst { it.url == currentUrl }
-    }
-
-    override fun onDestroy() {
-        super.onDestroy()
-        runCatching { unregisterReceiver(pipReceiver) }
-        EpgManager.onEpgLoaded = null
-        releasePlayer()
-        playlistController.shutdown()
-        executor.shutdown()
-    }
-
-    fun toggleFullscreen() {
-        val params = playerContainer?.layoutParams ?: return
+    private fun toggleFullscreen() {
+        val container = hudController.playerContainer ?: return
+        val params = container.layoutParams ?: return
 
         if (isFullscreen) {
             params.height = (250 * resources.displayMetrics.density).toInt()
@@ -1552,11 +870,12 @@ class MainActivity : AppCompatActivity() {
 
             if (TvManager.isTvMode) {
                 releasePlayer()
-                playerContainer?.visibility = View.GONE
+                container.visibility = View.GONE
 
-                if (flipper?.displayedChild == 1 && currentPlayingChannel != null) {
+                val currentChannel = playbackController.currentPlayingChannel
+                if (flipper?.displayedChild == 1 && currentChannel != null) {
                     channelListView?.post {
-                        val scrollPos = channels.indexOf(currentPlayingChannel).coerceAtLeast(0)
+                        val scrollPos = channels.indexOf(currentChannel).coerceAtLeast(0)
                         (channelListView?.layoutManager as? LinearLayoutManager)
                             ?.scrollToPositionWithOffset(scrollPos, 0)
                         channelListView?.requestFocus()
@@ -1575,88 +894,19 @@ class MainActivity : AppCompatActivity() {
             supportActionBar?.hide()
             isFullscreen = true
         }
-        playerContainer?.layoutParams = params
+        container.layoutParams = params
         TvManager.handleFullscreenToggle(this, isFullscreen)
         updateSettingsButtonVisibility()
-
-        btnFullscreen?.post {
-            if (controlsContainer?.visibility == View.VISIBLE) {
-                btnFullscreen?.visibility = View.VISIBLE
-                btnFullscreen?.alpha = 1.0f
-            }
-            btnFullscreen?.text = if (isFullscreen) "X" else "[ ]"
-            btnFullscreen?.requestLayout()
-        }
+        hudController.syncFullscreenButtonText(isFullscreen)
     }
 
-    private fun formatTime(ms: Long): String {
-        val totalSecs = (ms / 1000).toInt()
-        val secs = totalSecs % 60
-        val mins = (totalSecs / 60) % 60
-        val hrs = totalSecs / 3600
-        return if (hrs > 0) {
-            String.format("%02d:%02d:%02d", hrs, mins, secs)
-        } else {
-            String.format("%02d:%02d", mins, secs)
-        }
-    }
-
-    private fun updateEpgStrip(channel: Channel?) {
-        if (channel == null || (!isFullscreen && !TvManager.isTvMode)) {
-            epgStripLayout?.visibility = View.GONE
-            return
-        }
-
-        epgChannelName?.text = channel.name
-
-        if (!channel.logoUrl.isNullOrEmpty()) {
-            epgChannelLogo?.let {
-                Glide.with(this)
-                    .load(channel.logoUrl)
-                    .apply(
-                        RequestOptions()
-                            .placeholder(android.R.drawable.ic_menu_gallery)
-                            .error(android.R.drawable.ic_menu_gallery)
-                            .override(100, 100)
-                    )
-                    .into(it)
-            }
-        } else {
-            epgChannelLogo?.setImageResource(android.R.drawable.ic_menu_gallery)
-        }
-
-        val (currentShow, nextShow) = EpgManager.getCurrentAndNextProgram(channel.tvgId, channel.name)
-
-        if (currentShow != null) {
-            epgStripLayout?.visibility = View.VISIBLE
-
-            val startStr = osdTimeFormat.format(Date(currentShow.startMs))
-            val endStr = osdTimeFormat.format(Date(currentShow.endMs))
-
-            epgCurrentTime?.text = "$startStr - $endStr"
-            epgCurrentTitle?.text = currentShow.title
-
-            val now = System.currentTimeMillis()
-            val totalDuration = currentShow.endMs - currentShow.startMs
-            val elapsed = now - currentShow.startMs
-
-            if (totalDuration > 0 && elapsed > 0) {
-                epgCurrentProgress?.progress = ((elapsed.toFloat() / totalDuration.toFloat()) * 100).toInt()
-            } else {
-                epgCurrentProgress?.progress = 0
-            }
-
-            if (nextShow != null) {
-                val nextStartStr = osdTimeFormat.format(Date(nextShow.startMs))
-                val nextEndStr = osdTimeFormat.format(Date(nextShow.endMs))
-                epgNextTime?.text = "$nextStartStr - $nextEndStr"
-                epgNextTitle?.text = nextShow.title
-            } else {
-                epgNextTime?.text = ""
-                epgNextTitle?.text = "No upcoming show"
-            }
-        } else {
-            epgStripLayout?.visibility = View.GONE
-        }
+    override fun onDestroy() {
+        super.onDestroy()
+        pipController.unregister()
+        EpgManager.onEpgLoaded = null
+        releasePlayer()
+        playlistController.cancelActiveLoads()
+        playlistController.shutdown()
+        executor.shutdown()
     }
 }

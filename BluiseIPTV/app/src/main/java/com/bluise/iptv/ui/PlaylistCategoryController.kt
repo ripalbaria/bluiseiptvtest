@@ -43,7 +43,8 @@ class PlaylistCategoryController(
     var dialogNameInput: EditText? = null
     var dialogUrlInput: EditText? = null
 
-    private var currentLoadTask: Future<*>? = null
+    private val reloadGuard = PlaylistReloadGuard()
+    private val singleLoadGuard = PlaylistReloadGuard()
     private var reloadThread: Thread? = null
     private val isReloading = AtomicBoolean(false)
 
@@ -140,26 +141,40 @@ class PlaylistCategoryController(
         return catList
     }
 
+    fun cancelActiveLoads() {
+        reloadThread?.interrupt()
+        reloadGuard.cancelAll()
+        singleLoadGuard.cancelAll()
+        isReloading.set(false)
+    }
+
     fun forceReloadAllPlaylists(onComplete: () -> Unit) {
-        if (playlists.isEmpty()) return
+        val playlistSnapshot = playlists.toList()
+        if (playlistSnapshot.isEmpty()) return
 
-        if (isReloading.get()) {
-            reloadThread?.interrupt()
-        }
+        reloadThread?.interrupt()
+        val generation = reloadGuard.beginNewGeneration()
 
-        val latch = CountDownLatch(playlists.size)
+        val latch = CountDownLatch(playlistSnapshot.size)
         val tempAllChannels = ArrayList<Channel>()
         val tempSourceMap = HashMap<String, String>()
+        val isStaleOrInterrupted: () -> Boolean = {
+            !reloadGuard.isCurrent(generation) || Thread.currentThread().isInterrupted
+        }
 
-        for (playlist in playlists) {
-            executor.execute {
+        for (playlist in playlistSnapshot) {
+            val future = executor.submit {
                 try {
+                    if (isStaleOrInterrupted()) return@submit
                     val parts = playlist.split("|")
                     val playlistName = parts[0]
                     val urlStr = parts.last()
 
-                    val parsed = parsePlaylistSource(urlStr)
+                    val parsed = parsePlaylistSource(urlStr, reloadGuard, generation, isStaleOrInterrupted)
+                    if (isStaleOrInterrupted()) return@submit
+
                     synchronized(tempAllChannels) {
+                        if (isStaleOrInterrupted()) return@synchronized
                         tempAllChannels.addAll(parsed)
                         parsed.forEach { ch ->
                             if (ch.url.isNotEmpty()) {
@@ -172,14 +187,19 @@ class PlaylistCategoryController(
                     latch.countDown()
                 }
             }
+            reloadGuard.trackFuture(generation, future)
         }
 
         reloadThread = Thread {
             isReloading.set(true)
             try {
-                latch.await(60, TimeUnit.SECONDS)
-                if (!Thread.currentThread().isInterrupted) {
+                val completed = latch.await(60, TimeUnit.SECONDS)
+                if (!completed) {
+                    reloadGuard.cancelIfCurrent(generation)
+                }
+                if (reloadGuard.isCurrent(generation) && !Thread.currentThread().isInterrupted) {
                     activity.runOnUiThread {
+                        if (!reloadGuard.isCurrent(generation)) return@runOnUiThread
                         masterChannels.clear()
                         masterChannels.addAll(tempAllChannels)
                         channelSourceMap.clear()
@@ -189,9 +209,16 @@ class PlaylistCategoryController(
                 }
             } catch (_: InterruptedException) {
             } catch (_: Exception) {
-                activity.runOnUiThread { onComplete() }
+                if (reloadGuard.isCurrent(generation)) {
+                    activity.runOnUiThread {
+                        if (reloadGuard.isCurrent(generation)) onComplete()
+                    }
+                }
             } finally {
-                isReloading.set(false)
+                reloadGuard.releaseGeneration(generation)
+                if (reloadGuard.isCurrent(generation)) {
+                    isReloading.compareAndSet(true, false)
+                }
             }
         }.also { it.start() }
     }
@@ -200,30 +227,39 @@ class PlaylistCategoryController(
         m3uUrl: String,
         onResult: (List<Channel>) -> Unit
     ) {
-        if (currentLoadTask != null && !currentLoadTask!!.isDone) {
-            currentLoadTask?.cancel(true)
+        val generation = singleLoadGuard.beginNewGeneration()
+        val isStaleOrInterrupted: () -> Boolean = {
+            !singleLoadGuard.isCurrent(generation) || Thread.currentThread().isInterrupted
         }
 
-        currentLoadTask = executor.submit {
+        val future = executor.submit {
             try {
-                if (Thread.currentThread().isInterrupted) return@submit
-                val newChannels = parsePlaylistSource(m3uUrl)
-                if (Thread.currentThread().isInterrupted) return@submit
+                if (isStaleOrInterrupted()) return@submit
+                val newChannels = parsePlaylistSource(m3uUrl, singleLoadGuard, generation, isStaleOrInterrupted)
+                if (isStaleOrInterrupted()) return@submit
                 activity.runOnUiThread {
-                    if (!Thread.currentThread().isInterrupted) {
+                    if (singleLoadGuard.isCurrent(generation)) {
                         onResult(newChannels)
                     }
                 }
             } catch (e: Exception) {
-                if (!Thread.currentThread().isInterrupted) {
+                if (!isStaleOrInterrupted()) {
                     e.printStackTrace()
                 }
+            } finally {
+                singleLoadGuard.releaseGeneration(generation)
             }
         }
+        singleLoadGuard.trackFuture(generation, future)
     }
 
-    private fun parsePlaylistSource(urlStr: String): ArrayList<Channel> {
-        if (urlStr.startsWith("app://")) return ArrayList()
+    private fun parsePlaylistSource(
+        urlStr: String,
+        guard: PlaylistReloadGuard,
+        generation: Int,
+        isCancelled: () -> Boolean
+    ): ArrayList<Channel> {
+        if (urlStr.startsWith("app://") || isCancelled()) return ArrayList()
         return try {
             if (urlStr.startsWith("content://")) {
                 val uri = Uri.parse(urlStr)
@@ -243,13 +279,28 @@ class PlaylistCategoryController(
                 val client = PlayerEngine.okHttpClient.newBuilder()
                     .protocols(listOf(Protocol.HTTP_1_1))
                     .build()
-                client.newCall(requestBuilder.build()).execute().use { resp ->
-                    val inputStream = resp.body?.byteStream() ?: throw Exception("Empty body")
-                    IptvParser().parse(inputStream)
+                val call = client.newCall(requestBuilder.build())
+                if (!guard.registerCall(generation, call)) {
+                    call.cancel()
+                    return ArrayList()
+                }
+                try {
+                    if (isCancelled()) {
+                        call.cancel()
+                        return ArrayList()
+                    }
+                    call.execute().use { resp ->
+                        val inputStream = resp.body?.byteStream() ?: throw Exception("Empty body")
+                        IptvParser().parse(inputStream)
+                    }
+                } finally {
+                    guard.unregisterCall(call)
                 }
             }
         } catch (e: Exception) {
-            e.printStackTrace()
+            if (!isCancelled()) {
+                e.printStackTrace()
+            }
             ArrayList()
         }
     }

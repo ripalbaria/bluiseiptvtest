@@ -385,8 +385,14 @@ class PlayerEngine {
         fun getChannelAudioSyncMs(context: Context, channel: Channel): Long {
             val prefs = context.applicationContext
                 .getSharedPreferences(PREFS_AUDIO_SYNC, Context.MODE_PRIVATE)
-            return prefs.getLong(buildAudioSyncKey(channel), 0L)
-                .coerceIn(-MAX_AUDIO_SYNC_MS, MAX_AUDIO_SYNC_MS)
+            val key = buildAudioSyncKey(channel)
+            val rawValue = prefs.all[key]
+            val offset = when (rawValue) {
+                is Number -> rawValue.toLong()
+                is String -> rawValue.toLongOrNull() ?: 0L
+                else -> 0L
+            }
+            return offset.coerceIn(-MAX_AUDIO_SYNC_MS, MAX_AUDIO_SYNC_MS)
         }
 
         fun setChannelAudioSyncMs(context: Context, channel: Channel, offsetMs: Long): Long {
@@ -484,6 +490,37 @@ class PlayerEngine {
             launchPlayback(context, player, channel, streamUrl, currentGeneration)
         }
 
+        internal fun sanitizeUrlForLog(rawUrl: String): String {
+            val trimmed = rawUrl.trim()
+            if (trimmed.isEmpty()) return ""
+            return runCatching {
+                val uri = URI(trimmed)
+                val scheme = uri.scheme
+                val host = uri.host
+                if (!scheme.isNullOrBlank() && !host.isNullOrBlank()) {
+                    val portPart = if (uri.port != -1) ":${uri.port}" else ""
+                    val pathPart = uri.rawPath.orEmpty()
+                    "$scheme://$host$portPart$pathPart"
+                } else {
+                    stripUrlSecretsFallback(trimmed)
+                }
+            }.getOrElse { stripUrlSecretsFallback(trimmed) }
+        }
+
+        private fun stripUrlSecretsFallback(rawUrl: String): String {
+            val noQueryOrFrag = rawUrl.substringBefore('?').substringBefore('#')
+            val schemeIdx = noQueryOrFrag.indexOf("://")
+            if (schemeIdx == -1) return noQueryOrFrag
+            val afterScheme = schemeIdx + 3
+            val slashIdx = noQueryOrFrag.indexOf('/', afterScheme)
+            val atIdx = noQueryOrFrag.indexOf('@', afterScheme)
+            return if (atIdx != -1 && (slashIdx == -1 || atIdx < slashIdx)) {
+                noQueryOrFrag.substring(0, afterScheme) + noQueryOrFrag.substring(atIdx + 1)
+            } else {
+                noQueryOrFrag
+            }
+        }
+
         private fun launchPlayback(
             context: Context,
             player: ExoPlayer,
@@ -498,7 +535,7 @@ class PlayerEngine {
             // Is playback ka apna cookie jar: probe + playback + DRM teeno share karenge
             val jar = ChannelCookieJar()
 
-            Log.d(TAG, "PLAY ${channel.name} url=$streamUrl hasCookie=${headers.containsKey("Cookie")}")
+            Log.d(TAG, "PLAY url=${sanitizeUrlForLog(streamUrl)} hasCookie=${headers.containsKey("Cookie")}")
 
             if (knownMimeType != null || isDirectStreamOrMacPortal(streamUrl)) {
                 val isLive = inferIsLiveStream(streamUrl, knownMimeType, null)
@@ -535,7 +572,7 @@ class PlayerEngine {
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
                     if (generation != playbackGeneration.get()) return
-                    Log.w(TAG, "Probe failed for $url: ${e.message}")
+                    Log.w(TAG, "Probe failed for ${sanitizeUrlForLog(url)}: ${e.message}")
                     val isLive = inferIsLiveStream(url, null, null)
                     mainHandler.post {
                         if (generation == playbackGeneration.get()) {
