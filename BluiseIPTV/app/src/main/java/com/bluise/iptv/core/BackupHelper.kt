@@ -157,9 +157,9 @@ object BackupHelper {
                 "StringSet" -> parseStringSet(value as? JSONArray)
                 else -> when (value) {
                     is Boolean -> value
-                    is Int -> if (defaultIntToLong) value.toLong() else value
                     is Long -> value
-                    is Double -> if (defaultIntToLong) value.toLong() else value.toFloat()
+                    is Int -> if (defaultIntToLong) value.toLong() else value
+                    is Number -> if (defaultIntToLong) value.toLong() else value.toFloat()
                     is String -> value
                     is JSONArray -> parseStringSet(value)
                     else -> null
