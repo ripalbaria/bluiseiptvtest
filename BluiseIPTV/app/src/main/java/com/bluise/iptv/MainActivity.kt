@@ -832,17 +832,18 @@ class MainActivity : AppCompatActivity() {
                 if (p != null && controlsContainer?.visibility == View.VISIBLE) {
                     val duration = p.duration
                     val position = p.currentPosition
-                    val isLive = p.isCurrentMediaItemLive
 
-                    if (!isLive && duration > 0 && duration != C.TIME_UNSET) {
-                        customSeekbar?.max = duration.toInt()
+                    if (duration > 0 && duration != C.TIME_UNSET) {
+                        val safeDuration = duration.coerceAtMost(Int.MAX_VALUE.toLong())
+                        val safePosition = position.coerceIn(0L, safeDuration)
+                        customSeekbar?.max = safeDuration.toInt()
                         customSeekbar?.keyProgressIncrement = 10_000
                         customSeekbar?.isEnabled = true
                         customSeekbar?.isFocusable = TvManager.isTvMode
-                        tvTotalDuration?.text = formatTime(duration)
+                        tvTotalDuration?.text = formatTime(safeDuration)
                         if (!isUserSeeking) {
-                            customSeekbar?.progress = position.toInt()
-                            tvCurrentTime?.text = formatTime(position)
+                            customSeekbar?.progress = safePosition.toInt()
+                            tvCurrentTime?.text = formatTime(safePosition)
                         }
                     } else {
                         customSeekbar?.progress = 0
