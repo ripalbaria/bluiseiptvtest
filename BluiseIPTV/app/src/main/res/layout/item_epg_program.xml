@@ -30,7 +30,7 @@
             android:text="LIVE"
             android:textSize="9sp"
             android:textStyle="bold"
-            android:textColor="#FFC107"
+            android:textColor="#B8922A"
             android:background="@drawable/bg_epg_badge_next"
             android:visibility="gone" />
 
@@ -68,7 +68,7 @@
         android:layout_marginTop="4dp"
         android:progress="0"
         android:max="100"
-        android:progressTint="#FFC107"
-        android:progressBackgroundTint="#444444"/>
+        android:progressTint="#B58918"
+        android:progressBackgroundTint="#333333"/>
 
 </LinearLayout>

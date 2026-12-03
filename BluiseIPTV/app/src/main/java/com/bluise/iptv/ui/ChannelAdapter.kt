@@ -171,9 +171,9 @@ class ChannelAdapter(
             holder.isLiveItem = isLive
             holder.tvTitle.text = prog.title
             holder.tvTitle.setTextColor(
-                Color.parseColor(if (isLive) "#FFFFFF" else "#CCCCCC")
+                Color.parseColor(if (isLive) "#D8D8D8" else "#B0B0B0")
             )
-            holder.tvTitle.setTypeface(null, if (isLive) Typeface.BOLD else Typeface.NORMAL)
+            holder.tvTitle.setTypeface(null, Typeface.NORMAL)
 
             if (isLive) {
                 holder.tvTitle.ellipsize = TextUtils.TruncateAt.MARQUEE
@@ -195,13 +195,13 @@ class ChannelAdapter(
             when {
                 isLive -> {
                     holder.tvBadge.text = "LIVE"
-                    holder.tvBadge.setTextColor(Color.parseColor("#FFC107"))
+                    holder.tvBadge.setTextColor(Color.parseColor("#B8922A"))
                     holder.tvBadge.setBackgroundResource(R.drawable.bg_epg_badge_next)
                     holder.tvBadge.visibility = View.VISIBLE
                 }
                 isNext -> {
                     holder.tvBadge.text = "NEXT"
-                    holder.tvBadge.setTextColor(Color.parseColor("#FFC107"))
+                    holder.tvBadge.setTextColor(Color.parseColor("#9E7F26"))
                     holder.tvBadge.setBackgroundResource(R.drawable.bg_epg_badge_next)
                     holder.tvBadge.visibility = View.VISIBLE
                 }

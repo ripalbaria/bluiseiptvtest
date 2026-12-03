@@ -51,6 +51,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -181,6 +182,12 @@ class MainActivity : AppCompatActivity() {
 
     val hideInfoRunnable = Runnable { infoText?.visibility = View.GONE }
     val hideChannelNameRunnable = Runnable { channelNameOverlay?.visibility = View.GONE }
+    private val pipDismissCheckRunnable = Runnable {
+        val inPip = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) isInPictureInPictureMode else false
+        if (!inPip && !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            pauseForBackground()
+        }
+    }
 
     val executor = Executors.newFixedThreadPool(4)
 
@@ -300,19 +307,14 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
-        if (pausedOnStop && !wasPausedByUser) {
-            pausedOnStop = false
-            player?.let { p ->
-                if (p.playbackState == Player.STATE_IDLE) {
-                    p.prepare()
-                }
-                p.play()
-            }
-        }
+        handler.removeCallbacks(pipDismissCheckRunnable)
+        resumeFromBackgroundIfNeeded()
     }
 
     override fun onResume() {
         super.onResume()
+        handler.removeCallbacks(pipDismissCheckRunnable)
+        resumeFromBackgroundIfNeeded()
         PlayerEngine.configureDohFromPrefs(this)
         EpgManager.fetchEpgInBackground(this)
         channelAdapter?.notifyDataSetChanged()
@@ -321,12 +323,28 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
-        val inPip = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) isInPictureInPictureMode else false
-        if (!inPip) {
-            val p = player
-            if (p != null && (p.playWhenReady || p.isPlaying)) {
-                pausedOnStop = true
-                p.pause()
+        handler.removeCallbacks(pipDismissCheckRunnable)
+        pauseForBackground()
+    }
+
+    private fun pauseForBackground() {
+        val p = player ?: return
+        if (p.playWhenReady || p.isPlaying) {
+            pausedOnStop = true
+            p.pause()
+            updatePlayButtonIcon()
+        }
+    }
+
+    private fun resumeFromBackgroundIfNeeded() {
+        if (pausedOnStop && !wasPausedByUser) {
+            pausedOnStop = false
+            player?.let { p ->
+                if (p.playbackState == Player.STATE_IDLE) {
+                    p.prepare()
+                }
+                p.play()
+                updatePlayButtonIcon()
             }
         }
     }
@@ -495,6 +513,7 @@ class MainActivity : AppCompatActivity() {
     ) {
         super.onPictureInPictureModeChanged(isInPiP, newConfig)
         if (isInPiP) {
+            handler.removeCallbacks(pipDismissCheckRunnable)
             controlsContainer?.visibility = View.GONE
             epgStripLayout?.visibility = View.GONE
             hideOverlayList()
@@ -522,7 +541,15 @@ class MainActivity : AppCompatActivity() {
                 showSystemUI()
                 updateSettingsButtonVisibility()
             }
-            showControls()
+            if (lifecycle.currentState == Lifecycle.State.CREATED) {
+                // PiP window dismissed (X button) -> stop audio immediately
+                pauseForBackground()
+            } else {
+                // If OEM delays CREATED/onStop during PiP dismiss, pause within 200ms unless resumed
+                handler.removeCallbacks(pipDismissCheckRunnable)
+                handler.postDelayed(pipDismissCheckRunnable, 200)
+                showControls()
+            }
         }
     }
 
@@ -1421,6 +1448,7 @@ class MainActivity : AppCompatActivity() {
         handler.removeCallbacks(hideOverlayRunnable)
         handler.removeCallbacks(hideInfoRunnable)
         handler.removeCallbacks(hideChannelNameRunnable)
+        handler.removeCallbacks(pipDismissCheckRunnable)
 
         player?.release()
         player = null
