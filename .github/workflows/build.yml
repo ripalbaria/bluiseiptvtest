@@ -1,6 +1,8 @@
 name: Build Android APK
 
 on:
+  push:
+    branches: [ main ]
   workflow_dispatch:
 
 permissions:
@@ -79,6 +81,13 @@ jobs:
       run: chmod +x gradlew
       working-directory: BluiseIPTV
 
+    - name: Run Unit Tests
+      run: ./gradlew testDebugUnitTest
+      working-directory: BluiseIPTV
+      env:
+        ANDROID_HOME: /usr/local/lib/android/sdk
+        ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+
     - name: Build Release APK
       run: ./gradlew assembleRelease
       working-directory: BluiseIPTV
@@ -89,5 +98,5 @@ jobs:
     - name: Upload APK
       uses: actions/upload-artifact@v4
       with:
-        name: bluise-iptv-release-apk
+        name: bluise-iptv-test-release-apk
         path: BluiseIPTV/app/build/outputs/apk/release/app-release.apk

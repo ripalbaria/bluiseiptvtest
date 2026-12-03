@@ -17,6 +17,8 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
 import androidx.media3.exoplayer.drm.FrameworkMediaDrm
 import androidx.media3.exoplayer.drm.HttpMediaDrmCallback
@@ -34,12 +36,18 @@ import okhttp3.ConnectionPool
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.Dispatcher
+import okhttp3.Dns
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import okhttp3.dnsoverhttps.DnsOverHttps
 import java.io.IOException
+import java.net.InetAddress
 import java.net.URI
+import java.nio.ByteBuffer
+import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -71,11 +79,26 @@ class PlayerEngine {
          */
         private const val STATIC_COOKIE_WINS = false
 
+        const val PREFS_SETTINGS = "iptv_settings"
+        const val KEY_DOH_MODE = "doh_mode"
+        const val DOH_OFF = 0
+        const val DOH_CLOUDFLARE = 1
+        const val DOH_GOOGLE = 2
+        const val DOH_ADGUARD = 3
+
+        private const val MAX_AUDIO_SYNC_MS = 2000L
+
         private val mainHandler = Handler(Looper.getMainLooper())
         private val playbackGeneration = AtomicInteger(0)
 
         @Volatile
         private var activeProbeCall: Call? = null
+
+        @Volatile
+        private var audioSyncOffsetMs: Long = 0L
+
+        @Volatile
+        private var activeSyncSink: SyncAudioSink? = null
 
         // ---------------- Cookies ----------------
 
@@ -117,40 +140,94 @@ class PlayerEngine {
 
         // Global jar: sirf un hisson ke liye jo PlayerEngine.okHttpClient direct use karte hain.
         // Channel playback isko use NAHI karta (har playback ka apna ChannelCookieJar hota hai).
-        private val cookieStore = CopyOnWriteArrayList<Cookie>()
-
-        private val cookieJar = object : CookieJar {
-            override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
-                val now = System.currentTimeMillis()
-                synchronized(cookieStore) {
-                    cookieStore.removeAll { it.expiresAt <= now }
-                    cookies.forEach { incoming ->
-                        val isValidTime = incoming.expiresAt > now
-                        val isAkamaiPoison = incoming.name.equals("hdntl", ignoreCase = true) &&
-                            incoming.value.equals("expired", ignoreCase = true)
-                        if (isValidTime && !isAkamaiPoison) {
-                            cookieStore.removeAll {
-                                it.name == incoming.name &&
-                                    it.domain == incoming.domain &&
-                                    it.path == incoming.path
-                            }
-                            cookieStore.add(incoming)
-                        }
-                    }
-                }
-            }
-
-            // matches() domain, path aur secure rules check karta hai
-            override fun loadForRequest(url: HttpUrl): List<Cookie> {
-                val now = System.currentTimeMillis()
-                return cookieStore.filter { it.expiresAt > now && it.matches(url) }
-            }
-        }
+        private val cookieJar: CookieJar = ChannelCookieJar()
 
         private val dispatcher = Dispatcher().apply {
             maxRequests = 64
             maxRequestsPerHost = 15
         }
+
+        private val bootstrapDnsClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(5, TimeUnit.SECONDS)
+                .readTimeout(5, TimeUnit.SECONDS)
+                .dns(Dns.SYSTEM)
+                .build()
+        }
+
+        /**
+         * Dynamic DNS-over-HTTPS resolver with safe fallback to system DNS for LAN/offline hosts.
+         */
+        private object DynamicDns : Dns {
+            @Volatile var mode: Int = DOH_OFF
+                private set
+            @Volatile private var doh: DnsOverHttps? = null
+
+            fun configure(newMode: Int) {
+                if (newMode == mode && (newMode == DOH_OFF || doh != null)) return
+                mode = newMode
+                doh = buildDohResolver(newMode)
+            }
+
+            override fun lookup(hostname: String): List<InetAddress> {
+                val activeDoh = doh ?: return Dns.SYSTEM.lookup(hostname)
+                if (isLocalOrIpHost(hostname)) {
+                    return Dns.SYSTEM.lookup(hostname)
+                }
+                return try {
+                    activeDoh.lookup(hostname).ifEmpty { Dns.SYSTEM.lookup(hostname) }
+                } catch (e: Exception) {
+                    Log.w(TAG, "DoH lookup failed for $hostname (${e.message}), falling back to system DNS")
+                    Dns.SYSTEM.lookup(hostname)
+                }
+            }
+        }
+
+        internal fun isLocalOrIpHost(hostname: String): Boolean {
+            val h = hostname.trim().lowercase(Locale.ROOT)
+            if (h.isEmpty() || h == "localhost" || h.endsWith(".local") || !h.contains('.')) {
+                return true
+            }
+            if (h.contains(':')) return true // IPv6 literal
+            val parts = h.split('.')
+            if (parts.size == 4 && parts.all { p -> p.toIntOrNull()?.let { it in 0..255 } == true }) {
+                return true // IPv4 literal
+            }
+            return false
+        }
+
+        internal fun buildDohResolver(mode: Int): DnsOverHttps? {
+            val (url, bootstrapIps) = when (mode) {
+                DOH_CLOUDFLARE -> "https://cloudflare-dns.com/dns-query" to listOf("1.1.1.1", "1.0.0.1")
+                DOH_GOOGLE -> "https://dns.google/dns-query" to listOf("8.8.8.8", "8.8.4.4")
+                DOH_ADGUARD -> "https://dns.adguard-dns.com/dns-query" to listOf("94.140.14.14", "94.140.15.15")
+                else -> return null
+            }
+            return runCatching {
+                val hosts = bootstrapIps.map { InetAddress.getByName(it) }
+                DnsOverHttps.Builder()
+                    .client(bootstrapDnsClient)
+                    .url(url.toHttpUrl())
+                    .bootstrapDnsHosts(hosts)
+                    .includeIPv6(false)
+                    .build()
+            }.onFailure { e ->
+                Log.e(TAG, "Failed to initialize DoH mode=$mode: ${e.message}")
+            }.getOrNull()
+        }
+
+        fun configureDoh(mode: Int) {
+            DynamicDns.configure(mode)
+        }
+
+        fun configureDohFromPrefs(context: Context) {
+            val mode = context.applicationContext
+                .getSharedPreferences(PREFS_SETTINGS, Context.MODE_PRIVATE)
+                .getInt(KEY_DOH_MODE, DOH_OFF)
+            configureDoh(mode)
+        }
+
+        fun getActiveDohMode(): Int = DynamicDns.mode
 
         val okHttpClient: OkHttpClient = OkHttpClient.Builder()
             .dispatcher(dispatcher)
@@ -161,6 +238,7 @@ class PlayerEngine {
             .retryOnConnectionFailure(true)
             .followRedirects(true)
             .followSslRedirects(true)
+            .dns(DynamicDns)
             .cookieJar(cookieJar)
             .build()
 
@@ -219,10 +297,74 @@ class PlayerEngine {
             return merged.entries.joinToString("; ") { "${it.key}=${it.value}" }
         }
 
+        // ---------------- Audio Sync ----------------
+
+        private class SyncAudioSink(delegate: AudioSink) : ForwardingAudioSink(delegate) {
+            @Volatile
+            private var sinkListener: AudioSink.Listener? = null
+            @Volatile
+            private var pendingDiscontinuity = false
+
+            fun notifyOffsetChanged() {
+                pendingDiscontinuity = true
+            }
+
+            override fun setListener(listener: AudioSink.Listener) {
+                sinkListener = listener
+                super.setListener(listener)
+            }
+
+            override fun handleBuffer(
+                buffer: ByteBuffer,
+                presentationTimeUs: Long,
+                encodedAccessUnitCount: Int
+            ): Boolean {
+                if (pendingDiscontinuity) {
+                    pendingDiscontinuity = false
+                    sinkListener?.onPositionDiscontinuity()
+                }
+                return super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
+            }
+
+            override fun getCurrentPositionUs(sourceEnded: Boolean): Long {
+                val rawUs = super.getCurrentPositionUs(sourceEnded)
+                if (rawUs == AudioSink.CURRENT_POSITION_NOT_SET || rawUs == C.TIME_END_OF_SOURCE) {
+                    return rawUs
+                }
+                val offsetUs = audioSyncOffsetMs * 1000L
+                return (rawUs + offsetUs).coerceAtLeast(0L)
+            }
+        }
+
+        fun setAudioSyncOffsetMs(offsetMs: Long) {
+            val clamped = offsetMs.coerceIn(-MAX_AUDIO_SYNC_MS, MAX_AUDIO_SYNC_MS)
+            if (audioSyncOffsetMs != clamped) {
+                audioSyncOffsetMs = clamped
+                activeSyncSink?.notifyOffsetChanged()
+            }
+        }
+
+        fun getAudioSyncOffsetMs(): Long = audioSyncOffsetMs
+
         // ---------------- Player ----------------
 
         fun createPlayer(context: Context): ExoPlayer {
-            val renderersFactory = DefaultRenderersFactory(context)
+            configureDohFromPrefs(context)
+
+            val renderersFactory = object : DefaultRenderersFactory(context) {
+                override fun buildAudioSink(
+                    context: Context,
+                    enableFloatOutput: Boolean,
+                    enableAudioOutputPlaybackParams: Boolean
+                ): AudioSink? {
+                    val delegate = super.buildAudioSink(
+                        context,
+                        enableFloatOutput,
+                        enableAudioOutputPlaybackParams
+                    ) ?: return null
+                    return SyncAudioSink(delegate).also { activeSyncSink = it }
+                }
+            }
                 .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
                 .setEnableDecoderFallback(true)
 
@@ -269,12 +411,16 @@ class PlayerEngine {
             playbackGeneration.incrementAndGet()
             activeProbeCall?.cancel()
             activeProbeCall = null
+            activeSyncSink = null
+            audioSyncOffsetMs = 0L
             mainHandler.removeCallbacksAndMessages(null)
         }
 
         fun playChannel(context: Context, player: ExoPlayer, channel: Channel) {
+            configureDohFromPrefs(context)
             activeProbeCall?.cancel()
             activeProbeCall = null
+            setAudioSyncOffsetMs(0L)
             val currentGeneration = playbackGeneration.incrementAndGet()
 
             val streamUrl = channel.url.trim()
@@ -300,7 +446,8 @@ class PlayerEngine {
             Log.d(TAG, "PLAY ${channel.name} url=$streamUrl hasCookie=${headers.containsKey("Cookie")}")
 
             if (knownMimeType != null || isDirectStreamOrMacPortal(streamUrl)) {
-                startPlayback(context, player, channel, headers, userAgent, streamUrl, knownMimeType, jar, generation)
+                val isLive = inferIsLiveStream(streamUrl, knownMimeType, null)
+                startPlayback(context, player, channel, headers, userAgent, streamUrl, knownMimeType, isLive, jar, generation)
             } else {
                 probeAndPlay(context, player, channel, headers, userAgent, streamUrl, jar, generation)
             }
@@ -327,9 +474,10 @@ class PlayerEngine {
                 override fun onFailure(call: Call, e: IOException) {
                     if (generation != playbackGeneration.get()) return
                     Log.w(TAG, "Probe failed for $url: ${e.message}")
+                    val isLive = inferIsLiveStream(url, null, null)
                     mainHandler.post {
                         if (generation == playbackGeneration.get()) {
-                            startPlayback(context, player, channel, headers, userAgent, url, null, jar, generation)
+                            startPlayback(context, player, channel, headers, userAgent, url, null, isLive, jar, generation)
                         }
                     }
                 }
@@ -338,11 +486,22 @@ class PlayerEngine {
                     response.use { res ->
                         if (generation != playbackGeneration.get()) return
 
-                        val (resolvedUrl, resolvedMime) = detectUrlAndMimeFromResponse(url, res)
+                        val probeResult = detectUrlAndMimeFromResponse(url, res)
 
                         mainHandler.post {
                             if (generation == playbackGeneration.get()) {
-                                startPlayback(context, player, channel, headers, userAgent, resolvedUrl, resolvedMime, jar, generation)
+                                startPlayback(
+                                    context,
+                                    player,
+                                    channel,
+                                    headers,
+                                    userAgent,
+                                    probeResult.url,
+                                    probeResult.mimeType,
+                                    probeResult.isLive,
+                                    jar,
+                                    generation
+                                )
                             }
                         }
                     }
@@ -350,36 +509,49 @@ class PlayerEngine {
             })
         }
 
-        private fun detectUrlAndMimeFromResponse(originalUrl: String, response: Response): Pair<String, String?> {
+        internal data class ProbeResult(
+            val url: String,
+            val mimeType: String?,
+            val isLive: Boolean
+        )
+
+        private fun detectUrlAndMimeFromResponse(originalUrl: String, response: Response): ProbeResult {
             val finalUrl = response.request.url.toString()
             val contentType = response.header("Content-Type", "")?.lowercase().orEmpty()
-
-            when {
-                contentType.contains("application/dash+xml") -> return finalUrl to MimeTypes.APPLICATION_MPD
-                contentType.contains("mpegurl") || contentType.contains("m3u8") -> return finalUrl to MimeTypes.APPLICATION_M3U8
-                contentType.contains("video/") || contentType.contains("audio/") ||
-                    contentType.contains("application/octet-stream") -> return finalUrl to null
-            }
-
-            inferMimeType(finalUrl)?.let { return finalUrl to it }
-
             val peekedText = runCatching {
-                response.peekBody(1024).string().trim()
+                response.peekBody(4096).string().trim()
             }.getOrDefault("")
 
+            when {
+                contentType.contains("application/dash+xml") ->
+                    return ProbeResult(finalUrl, MimeTypes.APPLICATION_MPD, inferIsLiveStream(finalUrl, MimeTypes.APPLICATION_MPD, peekedText))
+                contentType.contains("mpegurl") || contentType.contains("m3u8") ->
+                    return ProbeResult(finalUrl, MimeTypes.APPLICATION_M3U8, inferIsLiveStream(finalUrl, MimeTypes.APPLICATION_M3U8, peekedText))
+                contentType.contains("video/") || contentType.contains("audio/") ||
+                    contentType.contains("application/octet-stream") ->
+                    return ProbeResult(finalUrl, null, inferIsLiveStream(finalUrl, null, null))
+            }
+
+            inferMimeType(finalUrl)?.let { mime ->
+                return ProbeResult(finalUrl, mime, inferIsLiveStream(finalUrl, mime, peekedText))
+            }
+
             return when {
-                peekedText.startsWith("#EXTM3U") -> finalUrl to MimeTypes.APPLICATION_M3U8
-                peekedText.contains("<MPD") -> finalUrl to MimeTypes.APPLICATION_MPD
+                peekedText.startsWith("#EXTM3U") ->
+                    ProbeResult(finalUrl, MimeTypes.APPLICATION_M3U8, inferIsLiveStream(finalUrl, MimeTypes.APPLICATION_M3U8, peekedText))
+                peekedText.contains("<MPD") ->
+                    ProbeResult(finalUrl, MimeTypes.APPLICATION_MPD, inferIsLiveStream(finalUrl, MimeTypes.APPLICATION_MPD, peekedText))
                 peekedText.startsWith("http://", ignoreCase = true) ||
                     peekedText.startsWith("https://", ignoreCase = true) -> {
                     val targetUrl = peekedText.lineSequence().first().trim()
-                    targetUrl to inferMimeType(targetUrl)
+                    val mime = inferMimeType(targetUrl)
+                    ProbeResult(targetUrl, mime, inferIsLiveStream(targetUrl, mime, null))
                 }
-                else -> finalUrl to null
+                else -> ProbeResult(finalUrl, null, inferIsLiveStream(finalUrl, null, peekedText))
             }
         }
 
-                private fun startPlayback(
+        private fun startPlayback(
             context: Context,
             player: ExoPlayer,
             channel: Channel,
@@ -387,6 +559,7 @@ class PlayerEngine {
             userAgent: String,
             streamUrl: String,
             forcedMimeType: String?,
+            isLiveStream: Boolean,
             jar: ChannelCookieJar,
             generation: Int
         ) {
@@ -432,24 +605,68 @@ class PlayerEngine {
             if (drmSessionManager != null) {
                 mediaSourceFactory.setDrmSessionManagerProvider { drmSessionManager }
             }
-            val mediaItemBuilder = MediaItem.Builder()
-                .setUri(streamUrl)
-                .setLiveConfiguration(
-                    MediaItem.LiveConfiguration.Builder()
-                        .setTargetOffsetMs(40_000)
-                        .setMaxOffsetMs(50_000)
-                        .setMinPlaybackSpeed(1f)
-                        .setMaxPlaybackSpeed(1f)
-                        .build()
-                )
 
-            forcedMimeType?.let { mimeType ->
-                mediaItemBuilder.setMimeType(mimeType)
-            }
+            val mediaItemBuilder = buildMediaItemBuilder(streamUrl, forcedMimeType, isLiveStream)
 
             player.setMediaSource(mediaSourceFactory.createMediaSource(mediaItemBuilder.build()))
             player.prepare()
             player.playWhenReady = true
+        }
+
+        internal fun buildMediaItemBuilder(
+            streamUrl: String,
+            forcedMimeType: String?,
+            isLiveStream: Boolean
+        ): MediaItem.Builder {
+            val builder = MediaItem.Builder().setUri(streamUrl)
+            if (isLiveStream) {
+                builder.setLiveConfiguration(
+                    MediaItem.LiveConfiguration.Builder()
+                        .setMinOffsetMs(10_000)
+                        .setTargetOffsetMs(30_000)
+                        .setMaxOffsetMs(45_000)
+                        .setMinPlaybackSpeed(0.96f)
+                        .setMaxPlaybackSpeed(1.04f)
+                        .build()
+                )
+            }
+            forcedMimeType?.let { builder.setMimeType(it) }
+            return builder
+        }
+
+        internal fun inferIsLiveStream(
+            url: String,
+            mimeType: String?,
+            peekedManifest: String?
+        ): Boolean {
+            val pathOnly = url.substringBefore('?').substringBefore('#').lowercase(Locale.ROOT)
+            val isVodContainer = listOf(
+                ".mp4", ".mkv", ".avi", ".mov", ".webm", ".m4v", ".flv", ".3gp", ".mp3", ".aac", ".m4a"
+            ).any { pathOnly.endsWith(it) }
+            if (isVodContainer) return false
+
+            if (!peekedManifest.isNullOrBlank()) {
+                if (peekedManifest.contains("#EXT-X-ENDLIST", ignoreCase = true) ||
+                    peekedManifest.contains("#EXT-X-PLAYLIST-TYPE:VOD", ignoreCase = true)
+                ) {
+                    return false
+                }
+                if (mimeType == MimeTypes.APPLICATION_MPD || peekedManifest.contains("<MPD", ignoreCase = true)) {
+                    if (peekedManifest.contains("type=\"static\"", ignoreCase = true) ||
+                        peekedManifest.contains("type='static'", ignoreCase = true)
+                    ) {
+                        return false
+                    }
+                    if (peekedManifest.contains("type=\"dynamic\"", ignoreCase = true) ||
+                        peekedManifest.contains("type='dynamic'", ignoreCase = true)
+                    ) {
+                        return true
+                    }
+                }
+            }
+
+            // Live containers and adaptive streams default to live when not marked VOD/static
+            return true
         }
 
                 private class VlcMkvExtractor(private val delegate: MatroskaExtractor) : Extractor {
@@ -658,20 +875,20 @@ class PlayerEngine {
             return headers
         }
 
-        private fun inferMimeType(url: String): String? {
-            val uri = Uri.parse(url)
-            return when (Util.inferContentType(uri)) {
-                C.CONTENT_TYPE_DASH -> MimeTypes.APPLICATION_MPD
-                C.CONTENT_TYPE_HLS -> MimeTypes.APPLICATION_M3U8
-                C.CONTENT_TYPE_SS -> MimeTypes.APPLICATION_SS
-                else -> {
-                    val lower = url.lowercase()
-                    when {
-                        lower.contains(".mpd") || lower.contains("=mpd") -> MimeTypes.APPLICATION_MPD
-                        lower.contains(".m3u8") || lower.contains("=m3u8") -> MimeTypes.APPLICATION_M3U8
-                        else -> null
-                    }
+        internal fun inferMimeType(url: String): String? {
+            val uri = runCatching { Uri.parse(url) }.getOrNull()
+            if (uri != null) {
+                when (Util.inferContentType(uri)) {
+                    C.CONTENT_TYPE_DASH -> return MimeTypes.APPLICATION_MPD
+                    C.CONTENT_TYPE_HLS -> return MimeTypes.APPLICATION_M3U8
+                    C.CONTENT_TYPE_SS -> return MimeTypes.APPLICATION_SS
                 }
+            }
+            val lower = url.lowercase(Locale.ROOT)
+            return when {
+                lower.contains(".mpd") || lower.contains("=mpd") -> MimeTypes.APPLICATION_MPD
+                lower.contains(".m3u8") || lower.contains("=m3u8") -> MimeTypes.APPLICATION_M3U8
+                else -> null
             }
         }
 

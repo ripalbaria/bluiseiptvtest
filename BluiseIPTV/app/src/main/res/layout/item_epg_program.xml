@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:minWidth="195dp"
+    android:maxWidth="250dp"
+    android:layout_marginEnd="8dp"
+    android:orientation="vertical"
+    android:paddingLeft="8dp"
+    android:paddingRight="8dp"
+    android:paddingTop="4dp"
+    android:paddingBottom="4dp"
+    android:background="#161616">
+
+    <TextView
+        android:id="@+id/tvEpgItemTitle"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:textColor="#FFFFFF"
+        android:textSize="13sp"
+        android:singleLine="true"
+        android:ellipsize="end"
+        android:text="Program Title"/>
+
+    <TextView
+        android:id="@+id/tvEpgItemTime"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="1dp"
+        android:textColor="#AAAAAA"
+        android:textSize="11sp"
+        android:singleLine="true"
+        android:text="10:00 am - 11:00 am"/>
+
+    <ProgressBar
+        android:id="@+id/pbEpgItemProgress"
+        style="?android:attr/progressBarStyleHorizontal"
+        android:layout_width="match_parent"
+        android:layout_height="3dp"
+        android:layout_marginTop="4dp"
+        android:progress="0"
+        android:max="100"
+        android:progressTint="#00BCD4"
+        android:progressBackgroundTint="#444444"/>
+
+</LinearLayout>

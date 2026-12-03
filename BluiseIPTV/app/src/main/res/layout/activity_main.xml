@@ -414,14 +414,12 @@
                 </RelativeLayout>
 
                 <!-- 🔥 NAYA QUICK CHANNEL OVERLAY LIST -->
-                <ListView
+                <androidx.recyclerview.widget.RecyclerView
                     android:id="@+id/overlayChannelListView"
                     android:layout_width="280dp"
                     android:layout_height="match_parent"
                     android:layout_gravity="end"
                     android:background="#B3000000"
-                    android:divider="#333333"
-                    android:dividerHeight="1dp"
                     android:paddingTop="10dp"
                     android:paddingBottom="10dp"
                     android:visibility="gone"
@@ -476,7 +474,7 @@
                     android:insetBottom="0dp"/>
             </LinearLayout>
             
-            <ListView
+            <androidx.recyclerview.widget.RecyclerView
                 android:id="@+id/channelListView"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"

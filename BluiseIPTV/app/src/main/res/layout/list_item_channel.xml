@@ -16,16 +16,14 @@
         android:layout_marginEnd="12dp"
         android:src="@android:drawable/ic_menu_gallery"/>
 
-    <!-- EPG Layout -->
+    <!-- Channel Name + Horizontal Scrollable EPG -->
     <LinearLayout
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:layout_weight="1"
         android:orientation="vertical"
-        android:layout_marginEnd="12dp"
         android:gravity="center_vertical">
 
-        <!-- 🔥 Channel Name (Bada aur Bold kiya, Color White kiya) -->
         <TextView
             android:id="@+id/tvChannelName"
             android:layout_width="match_parent"
@@ -36,56 +34,27 @@
             android:singleLine="true"
             android:ellipsize="end"/>
 
-        <!-- Program Title aur Time ka Horizontal Layout -->
-        <LinearLayout
+        <TextView
+            android:id="@+id/tvProgramFallback"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="horizontal"
             android:layout_marginTop="2dp"
-            android:gravity="bottom">
+            android:textColor="#888888"
+            android:textSize="12sp"
+            android:singleLine="true"
+            android:ellipsize="end"
+            android:text="No EPG teleguide"
+            android:visibility="visible"/>
 
-            <!-- 🔥 Program Title (Thoda chota aur light grey kiya) -->
-            <TextView
-                android:id="@+id/tvProgramTitle"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:textColor="#CCCCCC"
-                android:textSize="13sp"
-                android:singleLine="true"
-                android:ellipsize="end"
-                android:text="No EPG teleguide"/>
-
-            <TextView
-                android:id="@+id/tvProgramTime"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:textColor="#AAAAAA"
-                android:textSize="11sp"
-                android:layout_marginStart="8dp"
-                android:text=""/>
-        </LinearLayout>
-
-        <!-- Progress Bar -->
-        <ProgressBar
-            android:id="@+id/pbEpgProgress"
-            style="?android:attr/progressBarStyleHorizontal"
+        <androidx.recyclerview.widget.RecyclerView
+            android:id="@+id/rvChannelEpg"
             android:layout_width="match_parent"
-            android:layout_height="3dp"
-            android:layout_marginTop="6dp"
-            android:progress="0"
-            android:max="100"
-            android:progressTint="#00BCD4"
-            android:progressBackgroundTint="#444444"/>
+            android:layout_height="wrap_content"
+            android:layout_marginTop="3dp"
+            android:nestedScrollingEnabled="true"
+            android:overScrollMode="never"
+            android:visibility="gone"/>
 
     </LinearLayout>
-
-    <!-- Fav button -->
-    <ImageView
-        android:id="@+id/imgFav"
-        android:layout_width="40dp"
-        android:layout_height="40dp"
-        android:padding="8dp"
-        android:src="@android:drawable/star_off"/>
 
 </LinearLayout>

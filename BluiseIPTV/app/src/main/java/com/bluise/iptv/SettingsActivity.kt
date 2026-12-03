@@ -1,172 +1,268 @@
 package com.bluise.iptv
 
 import android.app.Activity
+import android.app.UiModeManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Bundle
+import android.text.InputType
 import android.view.Gravity
 import android.view.View
-import android.widget.*
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import com.bluise.iptv.core.BackupHelper
+import com.bluise.iptv.core.EpgManager
+import com.bluise.iptv.core.PlayerEngine
 
 class SettingsActivity : AppCompatActivity() {
 
-    // 1️⃣ BACKUP LAUNCHER (Save File)
-    private val backupLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            result.data?.data?.let { uri ->
-                BackupHelper.backupData(this, uri)
-            }
-        }
-    }
-
-    // 2️⃣ RESTORE LAUNCHER (Open File)
-    private val restoreLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            result.data?.data?.let { uri ->
-                val success = BackupHelper.restoreData(this, uri)
-                if (success) {
-                    val intent = packageManager.getLaunchIntentForPackage(packageName)
-                    intent?.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                    startActivity(intent)
-                    finish()
+    private val backupLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            if (result.resultCode == Activity.RESULT_OK) {
+                result.data?.data?.let { uri ->
+                    BackupHelper.backupData(this, uri)
                 }
             }
         }
-    }
+
+    private val restoreLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            if (result.resultCode == Activity.RESULT_OK) {
+                result.data?.data?.let { uri ->
+                    val success = BackupHelper.restoreData(this, uri)
+                    if (success) {
+                        val intent = packageManager.getLaunchIntentForPackage(packageName)
+                        intent?.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                        startActivity(intent)
+                        finish()
+                    }
+                }
+            }
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val prefs = getSharedPreferences("iptv_settings", Context.MODE_PRIVATE)
+        val prefs = getSharedPreferences(PlayerEngine.PREFS_SETTINGS, Context.MODE_PRIVATE)
 
-        val layout = LinearLayout(this)
-        layout.orientation = LinearLayout.VERTICAL
-        layout.setPadding(50, 50, 50, 50)
-        layout.setBackgroundColor(Color.parseColor("#1A1A1A"))
-        layout.gravity = Gravity.CENTER_HORIZONTAL
-        
-        val scrollView = ScrollView(this)
-        scrollView.isFillViewport = true
-        scrollView.addView(layout)
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(50, 50, 50, 50)
+            setBackgroundColor(Color.parseColor("#1A1A1A"))
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+
+        val scrollView = ScrollView(this).apply {
+            isFillViewport = true
+            addView(layout)
+        }
 
         // ==========================================
-        // 📺 SECTION: VIDEO QUALITY
+        // VIDEO QUALITY
         // ==========================================
-        val title = TextView(this)
-        title.text = "Video Quality Settings"
-        title.textSize = 24f
-        title.setTextColor(Color.YELLOW)
-        title.gravity = Gravity.CENTER
+        val title = TextView(this).apply {
+            text = "Video Quality Settings"
+            textSize = 24f
+            setTextColor(Color.YELLOW)
+            gravity = Gravity.CENTER
+        }
         layout.addView(title)
 
-        val radioGroup = RadioGroup(this)
-        radioGroup.orientation = RadioGroup.VERTICAL
-        radioGroup.setPadding(0, 50, 0, 50)
+        val radioGroup = RadioGroup(this).apply {
+            orientation = RadioGroup.VERTICAL
+            setPadding(0, 30, 0, 30)
+        }
 
-        val rbAuto = RadioButton(this)
-        rbAuto.text = "Auto Quality (Adaptive)"
-        rbAuto.textSize = 20f
-        rbAuto.setTextColor(Color.WHITE)
-        rbAuto.setPadding(20, 20, 20, 20)
-
-        val rbLow = RadioButton(this)
-        rbLow.text = "Data Saver / Buffer Fix (Force Low)"
-        rbLow.textSize = 20f
-        rbLow.setTextColor(Color.WHITE)
-        rbLow.setPadding(20, 20, 20, 20)
-        
-        val rbHigh = RadioButton(this)
-        rbHigh.text = "High Priority (Force Highest Bitrate)"
-        rbHigh.textSize = 20f
-        rbHigh.setTextColor(Color.WHITE)
-        rbHigh.setPadding(20, 20, 20, 20)
-
+        val rbAuto = createRadio("Auto Quality (Adaptive)")
+        val rbLow = createRadio("Data Saver / Buffer Fix (Force Low)")
+        val rbHigh = createRadio("High Priority (Force Highest Bitrate)")
         radioGroup.addView(rbAuto)
         radioGroup.addView(rbLow)
         radioGroup.addView(rbHigh)
         layout.addView(radioGroup)
 
-        val btnSave = Button(this)
-        btnSave.text = "Save Settings"
-        btnSave.setBackgroundColor(Color.DKGRAY)
-        btnSave.setTextColor(Color.WHITE)
-        val btnParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        btnParams.setMargins(0, 40, 0, 0)
-        btnSave.layoutParams = btnParams
+        // ==========================================
+        // EPG GUIDE URL
+        // ==========================================
+        addSectionSpacer(layout, 40)
+
+        val epgTitle = TextView(this).apply {
+            text = "EPG Guide URL (XMLTV / .xml.gz)"
+            textSize = 22f
+            setTextColor(Color.parseColor("#00BCD4"))
+            gravity = Gravity.CENTER
+        }
+        layout.addView(epgTitle)
+
+        val etEpgUrl = EditText(this).apply {
+            hint = "Enter EPG XMLTV URL (leave empty to disable)"
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.GRAY)
+            setBackgroundColor(Color.parseColor("#2A2A2A"))
+            setPadding(24, 24, 24, 24)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            maxLines = 3
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 24, 0, 12) }
+        }
+        layout.addView(etEpgUrl)
+
+        val btnClearEpg = Button(this).apply {
+            text = "Clear EPG URL"
+            setBackgroundColor(Color.parseColor("#333333"))
+            setTextColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, 12) }
+        }
+        layout.addView(btnClearEpg)
+
+        // ==========================================
+        // DNS OVER HTTPS (DoH)
+        // ==========================================
+        addSectionSpacer(layout, 40)
+
+        val dohTitle = TextView(this).apply {
+            text = "DNS-over-HTTPS (DoH)"
+            textSize = 22f
+            setTextColor(Color.GREEN)
+            gravity = Gravity.CENTER
+        }
+        layout.addView(dohTitle)
+
+        val dohGroup = RadioGroup(this).apply {
+            orientation = RadioGroup.VERTICAL
+            setPadding(0, 20, 0, 20)
+        }
+
+        val rbDohOff = createRadio("Off (System DNS)")
+        val rbDohCloudflare = createRadio("Cloudflare (1.1.1.1)")
+        val rbDohGoogle = createRadio("Google (8.8.8.8)")
+        val rbDohAdguard = createRadio("AdGuard DNS")
+        dohGroup.addView(rbDohOff)
+        dohGroup.addView(rbDohCloudflare)
+        dohGroup.addView(rbDohGoogle)
+        dohGroup.addView(rbDohAdguard)
+        layout.addView(dohGroup)
+
+        val btnSave = Button(this).apply {
+            text = "Save Settings"
+            setBackgroundColor(Color.DKGRAY)
+            setTextColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 30, 0, 0) }
+        }
         layout.addView(btnSave)
 
         // ==========================================
-        // 💾 SECTION: BACKUP & RESTORE
+        // BACKUP & RESTORE
         // ==========================================
-        val spacer = View(this)
-        spacer.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 80)
-        layout.addView(spacer)
+        addSectionSpacer(layout, 60)
 
-        val backupTitle = TextView(this)
-        backupTitle.text = "Backup & Restore"
-        backupTitle.textSize = 24f
-        backupTitle.setTextColor(Color.CYAN)
-        backupTitle.gravity = Gravity.CENTER
+        val backupTitle = TextView(this).apply {
+            text = "Backup & Restore"
+            textSize = 24f
+            setTextColor(Color.CYAN)
+            gravity = Gravity.CENTER
+        }
         layout.addView(backupTitle)
 
-        val btnBackup = Button(this)
-        btnBackup.text = "Backup Settings & Playlist"
-        btnBackup.setBackgroundColor(Color.parseColor("#2C3E50"))
-        btnBackup.setTextColor(Color.WHITE)
-        val params = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        params.setMargins(0, 30, 0, 0)
-        btnBackup.layoutParams = params
+        val btnBackup = Button(this).apply {
+            text = "Backup Settings & Playlist"
+            setBackgroundColor(Color.parseColor("#2C3E50"))
+            setTextColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 30, 0, 0) }
+        }
         layout.addView(btnBackup)
 
-        val btnRestore = Button(this)
-        btnRestore.text = "Restore Settings"
-        btnRestore.setBackgroundColor(Color.parseColor("#2C3E50"))
-        btnRestore.setTextColor(Color.WHITE)
-        val params2 = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        params2.setMargins(0, 20, 0, 0)
-        btnRestore.layoutParams = params2
+        val btnRestore = Button(this).apply {
+            text = "Restore Settings"
+            setBackgroundColor(Color.parseColor("#2C3E50"))
+            setTextColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 20, 0, 0) }
+        }
         layout.addView(btnRestore)
 
         setContentView(scrollView)
 
         // ==========================================
-        // UI LOGIC & LISTENERS
+        // POPULATE STATE & LISTENERS
         // ==========================================
-        val videoMode = prefs.getInt("video_mode", 0) 
+        val videoMode = prefs.getInt("video_mode", 0)
         when (videoMode) {
             1 -> rbLow.isChecked = true
             2 -> rbHigh.isChecked = true
             else -> rbAuto.isChecked = true
         }
 
-        // TV Focus Logic 
-        val isTvMode = (getSystemService(Context.UI_MODE_SERVICE) as android.app.UiModeManager).currentModeType == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION
+        val initialEpgUrl = EpgManager.getConfiguredEpgUrl(this)
+        etEpgUrl.setText(initialEpgUrl)
+
+        val dohMode = prefs.getInt(PlayerEngine.KEY_DOH_MODE, PlayerEngine.DOH_OFF)
+        when (dohMode) {
+            PlayerEngine.DOH_CLOUDFLARE -> rbDohCloudflare.isChecked = true
+            PlayerEngine.DOH_GOOGLE -> rbDohGoogle.isChecked = true
+            PlayerEngine.DOH_ADGUARD -> rbDohAdguard.isChecked = true
+            else -> rbDohOff.isChecked = true
+        }
+
+        val isTvMode = (getSystemService(Context.UI_MODE_SERVICE) as UiModeManager)
+            .currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
         if (isTvMode) {
-            val focusableViews = mutableListOf<View>(rbAuto, rbLow, rbHigh, btnSave, btnBackup, btnRestore)
+            val focusableViews = listOf<View>(
+                rbAuto, rbLow, rbHigh,
+                etEpgUrl, btnClearEpg,
+                rbDohOff, rbDohCloudflare, rbDohGoogle, rbDohAdguard,
+                btnSave, btnBackup, btnRestore
+            )
 
             val focusListener = View.OnFocusChangeListener { v, hasFocus ->
-                v.setBackgroundColor(if (hasFocus) Color.parseColor("#444444") else 
-                                     if (v == btnBackup || v == btnRestore) Color.parseColor("#2C3E50") 
-                                     else Color.TRANSPARENT)
-                
-                if (v == btnSave && !hasFocus) v.setBackgroundColor(Color.DKGRAY)
+                val defaultBg = when (v) {
+                    btnBackup, btnRestore -> Color.parseColor("#2C3E50")
+                    btnSave -> Color.DKGRAY
+                    btnClearEpg -> Color.parseColor("#333333")
+                    etEpgUrl -> Color.parseColor("#2A2A2A")
+                    else -> Color.TRANSPARENT
+                }
+                v.setBackgroundColor(if (hasFocus) Color.parseColor("#444444") else defaultBg)
             }
 
-            focusableViews.forEach { 
+            focusableViews.forEach {
                 it.isFocusable = true
                 it.onFocusChangeListener = focusListener
             }
-            
+
             when (videoMode) {
                 1 -> rbLow.requestFocus()
                 2 -> rbHigh.requestFocus()
                 else -> rbAuto.requestFocus()
             }
+        }
+
+        btnClearEpg.setOnClickListener {
+            etEpgUrl.setText("")
         }
 
         fun saveSettings(isExplicitSave: Boolean) {
@@ -177,9 +273,32 @@ class SettingsActivity : AppCompatActivity() {
                 else -> 0
             }
 
+            val currentDoh = prefs.getInt(PlayerEngine.KEY_DOH_MODE, PlayerEngine.DOH_OFF)
+            val dohToSave = when {
+                rbDohCloudflare.isChecked -> PlayerEngine.DOH_CLOUDFLARE
+                rbDohGoogle.isChecked -> PlayerEngine.DOH_GOOGLE
+                rbDohAdguard.isChecked -> PlayerEngine.DOH_ADGUARD
+                else -> PlayerEngine.DOH_OFF
+            }
+
+            val currentEpg = EpgManager.getConfiguredEpgUrl(this)
+            val newEpg = etEpgUrl.text.toString().trim()
+
             var hasChanges = false
+            val editor = prefs.edit()
             if (currentMode != modeToSave) {
-                prefs.edit().putInt("video_mode", modeToSave).apply()
+                editor.putInt("video_mode", modeToSave)
+                hasChanges = true
+            }
+            if (currentDoh != dohToSave) {
+                editor.putInt(PlayerEngine.KEY_DOH_MODE, dohToSave)
+                PlayerEngine.configureDoh(dohToSave)
+                hasChanges = true
+            }
+            editor.apply()
+
+            if (currentEpg != newEpg) {
+                EpgManager.saveConfiguredEpgUrlAndReload(this, newEpg)
                 hasChanges = true
             }
 
@@ -191,7 +310,7 @@ class SettingsActivity : AppCompatActivity() {
                 }
             }
         }
-        
+
         btnSave.setOnClickListener { saveSettings(true) }
 
         btnBackup.setOnClickListener {
@@ -212,10 +331,28 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() { 
-                saveSettings(false) 
+            override fun handleOnBackPressed() {
+                saveSettings(false)
                 finish()
             }
         })
+    }
+
+    private fun createRadio(label: String): RadioButton {
+        return RadioButton(this).apply {
+            text = label
+            textSize = 18f
+            setTextColor(Color.WHITE)
+            setPadding(20, 16, 20, 16)
+        }
+    }
+
+    private fun addSectionSpacer(parent: LinearLayout, heightPx: Int) {
+        val spacer = View(this)
+        spacer.layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            heightPx
+        )
+        parent.addView(spacer)
     }
 }

@@ -26,7 +26,12 @@ data class EpgProgram(
 object EpgManager {
     private const val TAG = "EpgManagerFast"
 
-    val epgData = HashMap<String, ArrayList<EpgProgram>>()
+    const val KEY_EPG_URL = "epg_url"
+    const val KEY_EPG_URL_INITIALIZED = "epg_url_initialized"
+    const val INITIAL_DEFAULT_EPG_URL =
+        "https://sed.ripalbaria1981.workers.dev/Ripple/main/epg.xml.gz"
+
+    private val epgData = HashMap<String, ArrayList<EpgProgram>>()
 
     // Fast dictionary: cleaned channel name -> EPG channel id
     private val searchIndex = HashMap<String, String>()
@@ -34,74 +39,140 @@ object EpgManager {
     // cleaned name -> resolved channel id (null = no match). Avoids repeated partial-match loops.
     private val resolveCache = HashMap<String, String?>()
 
-    // Background thread likhta hai, UI thread padhta hai -> dono is lock se guard hain
+    // Background thread builds off-thread maps; swaps and reads are guarded by this lock.
     private val lock = Any()
 
     @Volatile var isEpgLoaded = false
     @Volatile private var isLoading = false
-    var lastEpgLoadTime = 0L
-    private var lastRemoteCheckTime = 0L
+    @Volatile var lastEpgLoadTime = 0L
+    @Volatile private var lastRemoteCheckTime = 0L
+    @Volatile private var loadedUrl: String = ""
 
-    // Fallback expiry: 12 hours (agar server ETag/Last-Modified header na de)
     private const val CACHE_EXPIRY_MS = 12 * 60 * 60 * 1000L
-
-    // Ek hi session me baar-baar screen rotate hone par har second check na ho (5 min cooldown)
     private const val CHECK_COOLDOWN_MS = 5 * 60 * 1000L
 
     private const val META_PREFS = "epg_cache_meta"
     private const val KEY_ETAG = "epg_etag"
     private const val KEY_LAST_MODIFIED = "epg_last_modified"
     private const val KEY_CONTENT_LENGTH = "epg_content_length"
+    private const val KEY_CACHED_URL = "epg_cached_url"
 
-    // Jo show 2 ghante pehle khatam ho chuka hai usko memory mein rakhne ka faayda nahi
     private const val KEEP_PAST_MS = 2 * 60 * 60 * 1000L
-
-    // 48 ghante se aage ke shows ki zaroorat nahi (current + next hi dikhte hain) -> kam objects, kam memory/GC
     private const val KEEP_FUTURE_MS = 48 * 60 * 60 * 1000L
 
-    // Loading ke dauran itne ms mein ek baar UI ko refresh bolenge
-    private const val PROGRESS_NOTIFY_MS = 5000L
-
-    // Parsed EPG ka compact binary cache (cacheDir me). Isse har launch pe 28MB XML parse nahi karna padta.
     private const val CACHE_FILE = "epg_cache_v1.bin"
     private const val CACHE_MAGIC = 0x45504731 // "EPG1"
     private const val MAX_COUNT = 5_000_000
 
-    private const val DEFAULT_EPG_URL =
-        "https://sed.ripalbaria1981.workers.dev/Ripple/main/epg.xml.gz"
-
+    @Volatile
     var onEpgLoaded: (() -> Unit)? = null
 
-    fun fetchEpgInBackground(context: Context, epgUrl: String = DEFAULT_EPG_URL) {
+    fun getConfiguredEpgUrl(context: Context): String {
+        val prefs = context.applicationContext
+            .getSharedPreferences(PlayerEngine.PREFS_SETTINGS, Context.MODE_PRIVATE)
+        if (!prefs.getBoolean(KEY_EPG_URL_INITIALIZED, false)) {
+            prefs.edit()
+                .putString(KEY_EPG_URL, INITIAL_DEFAULT_EPG_URL)
+                .putBoolean(KEY_EPG_URL_INITIALIZED, true)
+                .apply()
+        }
+        return prefs.getString(KEY_EPG_URL, "")?.trim().orEmpty()
+    }
+
+    fun saveConfiguredEpgUrlAndReload(context: Context, newUrl: String) {
+        val appCtx = context.applicationContext
+        val cleaned = newUrl.trim()
+        val previous = getConfiguredEpgUrl(appCtx)
+
+        appCtx.getSharedPreferences(PlayerEngine.PREFS_SETTINGS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_EPG_URL, cleaned)
+            .putBoolean(KEY_EPG_URL_INITIALIZED, true)
+            .apply()
+
+        if (cleaned != previous || !isEpgLoaded) {
+            clearCacheAndMemory(appCtx)
+            onEpgLoaded?.invoke()
+            if (cleaned.isNotEmpty()) {
+                fetchEpgInBackground(appCtx, force = true)
+            }
+        }
+    }
+
+    fun clearCacheAndMemory(context: Context) {
+        val appCtx = context.applicationContext
+        synchronized(lock) {
+            epgData.clear()
+            searchIndex.clear()
+            resolveCache.clear()
+        }
+        isEpgLoaded = false
+        lastEpgLoadTime = 0L
+        lastRemoteCheckTime = 0L
+        loadedUrl = ""
+
+        runCatching { File(appCtx.cacheDir, CACHE_FILE).delete() }
+        appCtx.getSharedPreferences(META_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .clear()
+            .apply()
+    }
+
+    fun fetchEpgInBackground(context: Context, force: Boolean = false) {
+        val appCtx = context.applicationContext
+        val epgUrl = getConfiguredEpgUrl(appCtx)
+
+        if (epgUrl.isBlank()) {
+            if (isEpgLoaded || loadedUrl.isNotEmpty()) {
+                clearCacheAndMemory(appCtx)
+                onEpgLoaded?.invoke()
+            }
+            return
+        }
+
+        if (!epgUrl.startsWith("http://", ignoreCase = true) &&
+            !epgUrl.startsWith("https://", ignoreCase = true)
+        ) {
+            Log.w(TAG, "Invalid EPG URL scheme: $epgUrl")
+            return
+        }
+
         val now = System.currentTimeMillis()
-        if (isEpgLoaded && (now - lastRemoteCheckTime < CHECK_COOLDOWN_MS)) return
-        if (isLoading) return // pehle se load chal raha hai, dobara thread mat banao
+        if (!force && isEpgLoaded && loadedUrl == epgUrl && (now - lastRemoteCheckTime < CHECK_COOLDOWN_MS)) {
+            return
+        }
+        if (isLoading) return
         isLoading = true
 
-        val appCtx = context.applicationContext
         val cacheFile = File(appCtx.cacheDir, CACHE_FILE)
         val metaPrefs = appCtx.getSharedPreferences(META_PREFS, Context.MODE_PRIVATE)
 
         thread(name = "EpgLoader") {
-            // Background priority: UI/video ko CPU milega, phone kam garam
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
             val t0 = System.currentTimeMillis()
             try {
-                // 1. Disk cache: turant EPG dikhao taaki user ko wait na karna pade
-                if (!isEpgLoaded && loadFromDisk(cacheFile)) {
-                    Log.d(TAG, "EPG disk cache loaded in ${System.currentTimeMillis() - t0} ms")
+                PlayerEngine.configureDohFromPrefs(appCtx)
+                val cachedUrl = metaPrefs.getString(KEY_CACHED_URL, "").orEmpty()
+
+                if (cachedUrl.isNotEmpty() && cachedUrl != epgUrl) {
+                    clearCacheAndMemory(appCtx)
                 }
 
-                // 2. Server par check karo ki repo me nayi epg.xml.gz aayi hai ya nahi
-                val savedEtag = metaPrefs.getString(KEY_ETAG, "").orEmpty()
-                val savedLastMod = metaPrefs.getString(KEY_LAST_MODIFIED, "").orEmpty()
-                val savedLength = metaPrefs.getLong(KEY_CONTENT_LENGTH, -1L)
+                if ((!isEpgLoaded || loadedUrl != epgUrl) && cachedUrl == epgUrl) {
+                    if (loadFromDisk(cacheFile, epgUrl)) {
+                        Log.d(TAG, "EPG disk cache loaded in ${System.currentTimeMillis() - t0} ms")
+                    }
+                }
+
+                val savedEtag = if (cachedUrl == epgUrl) metaPrefs.getString(KEY_ETAG, "").orEmpty() else ""
+                val savedLastMod = if (cachedUrl == epgUrl) metaPrefs.getString(KEY_LAST_MODIFIED, "").orEmpty() else ""
+                val savedLength = if (cachedUrl == epgUrl) metaPrefs.getLong(KEY_CONTENT_LENGTH, -1L) else -1L
 
                 val requestBuilder = Request.Builder()
                     .url(epgUrl)
                     .header("Cache-Control", "no-cache")
 
-                if (isEpgLoaded) {
+                if (isEpgLoaded && loadedUrl == epgUrl) {
                     if (savedEtag.isNotEmpty()) {
                         requestBuilder.header("If-None-Match", savedEtag)
                     }
@@ -113,8 +184,7 @@ object EpgManager {
                 PlayerEngine.okHttpClient.newCall(requestBuilder.build()).execute().use { response ->
                     lastRemoteCheckTime = System.currentTimeMillis()
 
-                    // Case 1: Server ne bola 304 Not Modified (Repo me wahi file hai)
-                    if (response.code == 304 && isEpgLoaded) {
+                    if (response.code == 304 && isEpgLoaded && loadedUrl == epgUrl) {
                         Log.d(TAG, "EPG already up-to-date (304 Not Modified)")
                         return@use
                     }
@@ -128,8 +198,7 @@ object EpgManager {
                     val remoteLastMod = response.header("Last-Modified")?.trim().orEmpty()
                     val remoteLength = response.header("Content-Length")?.toLongOrNull() ?: -1L
 
-                    // Case 2: Server ne 200 OK bheja, par headers bata rahe hain ki file change nahi hui
-                    if (isEpgLoaded) {
+                    if (!force && isEpgLoaded && loadedUrl == epgUrl) {
                         val isSameFile = when {
                             remoteEtag.isNotEmpty() && savedEtag.isNotEmpty() ->
                                 remoteEtag == savedEtag
@@ -142,61 +211,53 @@ object EpgManager {
                         }
 
                         if (isSameFile) {
-                            Log.d(TAG, "EPG unchanged on repo (ETag=$remoteEtag, len=$remoteLength), skipping download")
+                            Log.d(TAG, "EPG unchanged on server, skipping download")
                             return@use
                         }
                     }
 
-                    Log.d(TAG, "New EPG file found on repo! Downloading & updating...")
+                    Log.d(TAG, "Downloading EPG from $epgUrl ...")
                     val body = response.body ?: return@use
 
                     val contentType = response.header("Content-Type", "") ?: ""
-                    val isGzip = epgUrl.contains(".gz") ||
-                            response.request.url.toString().contains(".gz") ||
-                            contentType.contains("gzip")
+                    val isGzip = epgUrl.contains(".gz", ignoreCase = true) ||
+                        response.request.url.toString().contains(".gz", ignoreCase = true) ||
+                        contentType.contains("gzip", ignoreCase = true)
 
-                    // 64KB buffer: default 512 bytes slow TV boxes pe bahut dheema padta hai
                     val stream: InputStream = if (isGzip) {
                         GZIPInputStream(body.byteStream(), 64 * 1024)
                     } else {
                         BufferedInputStream(body.byteStream(), 64 * 1024)
                     }
 
-                    val firstLoad = !isEpgLoaded
+                    val targetEpg = HashMap<String, ArrayList<EpgProgram>>()
+                    val targetIndex = HashMap<String, String>()
+                    val kept = parseXmltvStream(stream, System.currentTimeMillis(), targetEpg, targetIndex)
+                    val loadedAt = System.currentTimeMillis()
 
-                    // Pehli baar: seedha live maps mein bharo (UI ko progressively dikhega)
-                    // Refresh: alag maps mein bharo, end mein swap (beech mein EPG blank nahi hoga)
-                    val targetEpg = if (firstLoad) epgData else HashMap<String, ArrayList<EpgProgram>>()
-                    val targetIndex = if (firstLoad) searchIndex else HashMap<String, String>()
-
-                    if (firstLoad) {
-                        synchronized(lock) {
-                            epgData.clear()
-                            searchIndex.clear()
-                            resolveCache.clear()
-                        }
+                    // Verify configured URL did not change while downloading
+                    if (getConfiguredEpgUrl(appCtx) != epgUrl) {
+                        Log.d(TAG, "EPG URL changed mid-download, discarding stale result")
+                        return@use
                     }
-
-                    val kept = parseXmltv(stream, targetEpg, targetIndex, firstLoad)
 
                     synchronized(lock) {
-                        if (!firstLoad) {
-                            epgData.clear()
-                            epgData.putAll(targetEpg)
-                            searchIndex.clear()
-                            searchIndex.putAll(targetIndex)
-                        }
+                        epgData.clear()
+                        epgData.putAll(targetEpg)
+                        searchIndex.clear()
+                        searchIndex.putAll(targetIndex)
                         resolveCache.clear()
+                        lastEpgLoadTime = loadedAt
+                        loadedUrl = epgUrl
+                        isEpgLoaded = true
                     }
 
-                    isEpgLoaded = true
-                    lastEpgLoadTime = System.currentTimeMillis()
-                    Log.d(TAG, "EPG updated: $kept programmes in ${lastEpgLoadTime - t0} ms (firstLoad=$firstLoad)")
+                    Log.d(TAG, "EPG updated: $kept programmes in ${loadedAt - t0} ms")
                     onEpgLoaded?.invoke()
 
-                    // Next launch ke liye disk pe save + naya ETag/Last-Modified save karo
-                    saveToDisk(cacheFile)
+                    saveToDisk(cacheFile, targetIndex, targetEpg, loadedAt)
                     metaPrefs.edit()
+                        .putString(KEY_CACHED_URL, epgUrl)
                         .putString(KEY_ETAG, remoteEtag)
                         .putString(KEY_LAST_MODIFIED, remoteLastMod)
                         .putLong(KEY_CONTENT_LENGTH, remoteLength)
@@ -210,8 +271,7 @@ object EpgManager {
         }
     }
 
-    // true = cache se data load ho gaya
-    private fun loadFromDisk(file: File): Boolean {
+    private fun loadFromDisk(file: File, expectedUrl: String): Boolean {
         if (!file.exists()) return false
         return try {
             DataInputStream(BufferedInputStream(FileInputStream(file), 64 * 1024)).use { input ->
@@ -240,9 +300,12 @@ object EpgManager {
                         val title = input.readUTF()
                         val s = input.readLong()
                         val e = input.readLong()
-                        if (e >= minEnd) list.add(EpgProgram(title, s, e)) // purane shows chhod do
+                        if (e == 0L || e >= minEnd) list.add(EpgProgram(title, s, e))
                     }
-                    if (list.isNotEmpty()) epg[id] = list
+                    if (list.isNotEmpty()) {
+                        sortProgramList(list)
+                        epg[id] = list
+                    }
                 }
 
                 synchronized(lock) {
@@ -251,9 +314,10 @@ object EpgManager {
                     searchIndex.clear()
                     searchIndex.putAll(idx)
                     resolveCache.clear()
+                    lastEpgLoadTime = savedAt
+                    loadedUrl = expectedUrl
+                    isEpgLoaded = true
                 }
-                lastEpgLoadTime = savedAt
-                isEpgLoaded = true
             }
             onEpgLoaded?.invoke()
             true
@@ -264,21 +328,26 @@ object EpgManager {
         }
     }
 
-    private fun saveToDisk(file: File) {
+    private fun saveToDisk(
+        file: File,
+        indexSnapshot: Map<String, String>,
+        epgSnapshot: Map<String, List<EpgProgram>>,
+        savedAtMs: Long
+    ) {
         val tmp = File(file.parentFile, file.name + ".tmp")
         try {
             DataOutputStream(BufferedOutputStream(FileOutputStream(tmp), 64 * 1024)).use { out ->
                 out.writeInt(CACHE_MAGIC)
-                out.writeLong(lastEpgLoadTime)
+                out.writeLong(savedAtMs)
 
-                out.writeInt(searchIndex.size)
-                for ((key, id) in searchIndex) {
+                out.writeInt(indexSnapshot.size)
+                for ((key, id) in indexSnapshot) {
                     out.writeUTF(key)
                     out.writeUTF(id)
                 }
 
-                out.writeInt(epgData.size)
-                for ((id, list) in epgData) {
+                out.writeInt(epgSnapshot.size)
+                for ((id, list) in epgSnapshot) {
                     out.writeUTF(id)
                     out.writeInt(list.size)
                     for (p in list) {
@@ -298,8 +367,7 @@ object EpgManager {
         }
     }
 
-    private fun cleanName(name: String): String {
-        // Regex ke bina (har getView pe allocation bachti hai). Sirf a-z, 0-9 rakhta hai, lowercase me.
+    internal fun cleanName(name: String): String {
         val sb = StringBuilder(name.length)
         for (c in name) {
             if ((c in 'a'..'z') || (c in '0'..'9')) sb.append(c)
@@ -308,9 +376,8 @@ object EpgManager {
         return sb.toString()
     }
 
-    // ---- FAST TIME PARSER (SimpleDateFormat ke bina) ----
-    // Format: "20261023183000 +0530". Offset na ho toh IST maana jayega (pehle jaisa hi).
-    private fun parseTime(s: String?): Long {
+    // Format: "20261023183000 +0530". Defaults to IST (+0530) if offset is omitted.
+    internal fun parseTime(s: String?): Long {
         if (s == null || s.length < 14) return 0L
         return try {
             val year = num(s, 0, 4)
@@ -320,7 +387,7 @@ object EpgManager {
             val minute = num(s, 10, 2)
             val second = num(s, 12, 2)
 
-            var offsetMin = 330 // IST default
+            var offsetMin = 330
             var i = 14
             while (i < s.length && s[i] == ' ') i++
             if (i + 5 <= s.length && (s[i] == '+' || s[i] == '-')) {
@@ -345,7 +412,6 @@ object EpgManager {
         return r
     }
 
-    // Days since 1970-01-01 (civil date -> epoch days)
     private fun daysFromCivil(y0: Int, m: Int, d: Int): Long {
         val y = if (m <= 2) y0 - 1 else y0
         val era = (if (y >= 0) y else y - 399) / 400
@@ -355,21 +421,26 @@ object EpgManager {
         return era * 146097L + doe - 719468L
     }
 
-    // Returns number of programmes kept
-    private fun parseXmltv(
+    private fun sortProgramList(list: ArrayList<EpgProgram>) {
+        if (list.size > 1) {
+            list.sortWith(compareBy<EpgProgram> { it.startMs }.thenBy { it.endMs })
+        }
+    }
+
+    internal fun parseXmltvStream(
         inputStream: InputStream,
+        nowMs: Long,
         targetEpg: HashMap<String, ArrayList<EpgProgram>>,
         targetIndex: HashMap<String, String>,
-        notifyProgress: Boolean
+        customParser: XmlPullParser? = null
     ): Int {
-        val factory = XmlPullParserFactory.newInstance()
-        factory.isNamespaceAware = false
-        val parser = factory.newPullParser()
+        val parser = customParser ?: XmlPullParserFactory.newInstance().apply {
+            isNamespaceAware = false
+        }.newPullParser()
         parser.setInput(inputStream, null)
 
-        val minEnd = System.currentTimeMillis() - KEEP_PAST_MS
-        val maxStart = System.currentTimeMillis() + KEEP_FUTURE_MS
-        var lastNotify = System.currentTimeMillis()
+        val minEnd = nowMs - KEEP_PAST_MS
+        val maxStart = nowMs + KEEP_FUTURE_MS
         var kept = 0
 
         var eventType = parser.eventType
@@ -392,7 +463,7 @@ object EpgManager {
                         if (currentChannelId.isNotEmpty()) {
                             val key = cleanName(currentChannelId)
                             if (key.isNotEmpty()) {
-                                synchronized(lock) { targetIndex[key] = currentChannelId }
+                                targetIndex[key] = currentChannelId
                             }
                         }
                     } else if (insideChannel && tagName.equals("display-name", ignoreCase = true)) {
@@ -400,7 +471,7 @@ object EpgManager {
                         if (currentChannelId.isNotEmpty() && dName.isNotEmpty()) {
                             val key = cleanName(dName)
                             if (key.isNotEmpty()) {
-                                synchronized(lock) { targetIndex[key] = currentChannelId }
+                                targetIndex[key] = currentChannelId
                             }
                         }
                     } else if (tagName.equals("programme", ignoreCase = true)) {
@@ -409,7 +480,6 @@ object EpgManager {
                         startMs = parseTime(parser.getAttributeValue(null, "start"))
                         endMs = parseTime(parser.getAttributeValue(null, "stop"))
                         currentTitle = ""
-                        // Purana (khatam ho chuka) show -> title padhne ki bhi zaroorat nahi
                         skipProgramme = (endMs != 0L && endMs < minEnd) || startMs > maxStart
                     } else if (insideProgramme && !skipProgramme && tagName.equals("title", ignoreCase = true)) {
                         currentTitle = parser.nextText()
@@ -420,20 +490,9 @@ object EpgManager {
                         insideChannel = false
                     } else if (tagName.equals("programme", ignoreCase = true)) {
                         if (!skipProgramme && currentChannelId.isNotEmpty() && currentTitle.isNotEmpty() && startMs > 0L) {
-                            synchronized(lock) {
-                                targetEpg.getOrPut(currentChannelId) { ArrayList() }
-                                    .add(EpgProgram(currentTitle, startMs, endMs))
-                            }
+                            targetEpg.getOrPut(currentChannelId) { ArrayList() }
+                                .add(EpgProgram(currentTitle.trim(), startMs, endMs))
                             kept++
-
-                            // Poora parse hone ka wait nahi: har kuch second mein UI refresh
-                            if (notifyProgress) {
-                                val t = System.currentTimeMillis()
-                                if (t - lastNotify >= PROGRESS_NOTIFY_MS) {
-                                    lastNotify = t
-                                    onEpgLoaded?.invoke()
-                                }
-                            }
                         }
                         insideProgramme = false
                     }
@@ -441,68 +500,155 @@ object EpgManager {
             }
             eventType = parser.next()
         }
+
+        // Ensure chronological order for binary search and horizontal timeline rendering
+        targetEpg.values.forEach { sortProgramList(it) }
         return kept
     }
 
-    // Lock ke andar hi call karna hai (getCurrent... functions already lock lete hain)
-    private fun resolveChannelId(tvgId: String?, channelName: String): String? {
-        // 1. Direct TVG-ID
-        if (!tvgId.isNullOrEmpty() && epgData.containsKey(tvgId)) return tvgId
+    internal fun setDataForTesting(
+        epg: Map<String, List<EpgProgram>>,
+        index: Map<String, String>
+    ) {
+        synchronized(lock) {
+            epgData.clear()
+            epg.forEach { (id, list) ->
+                val copy = ArrayList(list)
+                sortProgramList(copy)
+                epgData[id] = copy
+            }
+            searchIndex.clear()
+            searchIndex.putAll(index)
+            resolveCache.clear()
+            isEpgLoaded = true
+        }
+    }
 
-        // 2. Name se fast dictionary
+    // Must be called inside synchronized(lock)
+    private fun resolveChannelIdLocked(tvgId: String?, channelName: String): String? {
+        if (!tvgId.isNullOrEmpty()) {
+            if (epgData.containsKey(tvgId)) return tvgId
+            val cleanTvg = cleanName(tvgId)
+            searchIndex[cleanTvg]?.let { if (epgData.containsKey(it)) return it }
+        }
+
         val clean = cleanName(channelName)
         if (clean.isEmpty()) return null
         if (resolveCache.containsKey(clean)) return resolveCache[clean]
 
         var id = searchIndex[clean]
 
-        // Backup: Smart partial match
         if (id == null) {
             var possibleId: String? = null
             for ((key, value) in searchIndex) {
                 if (key.contains(clean) || clean.contains(key)) {
                     possibleId = value
-
-                    // Agar hum SD channel dhundh rahe hain (jiske naam mein hd nahi hai), 
-                    // par match mein galti se HD aa gaya, toh loop mat roko, aage sahi SD ko dhundho!
                     if (!clean.endsWith("hd") && key.endsWith("hd")) {
                         continue
                     }
-                    // Exact sahi match mil gaya, ab ruko
                     break
                 }
             }
             id = possibleId
         }
-        // Loading ke dauran "no match" cache mat karo, baad mein mil sakta hai
+
         if (id != null || isEpgLoaded) resolveCache[clean] = id
         return id
     }
 
-    // Sirf current live show. Nahi mila toh NULL.
-    fun getCurrentProgram(tvgId: String?, channelName: String): EpgProgram? {
-        val now = System.currentTimeMillis()
+    internal fun findLiveProgramIndex(programs: List<EpgProgram>, nowMs: Long): Int {
+        if (programs.isEmpty()) return -1
+        var lo = 0
+        var hi = programs.size - 1
+        var candidate = -1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            val p = programs[mid]
+            if (p.startMs <= nowMs) {
+                candidate = mid
+                lo = mid + 1
+            } else {
+                hi = mid - 1
+            }
+        }
+        if (candidate != -1) {
+            val p = programs[candidate]
+            if (p.endMs == 0L || nowMs < p.endMs) {
+                return candidate
+            }
+        }
+        return -1
+    }
+
+    private fun findFirstUpcomingIndex(programs: List<EpgProgram>, nowMs: Long): Int {
+        var lo = 0
+        var hi = programs.size - 1
+        var ans = -1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            if (programs[mid].startMs > nowMs) {
+                ans = mid
+                hi = mid - 1
+            } else {
+                lo = mid + 1
+            }
+        }
+        return ans
+    }
+
+    fun getCurrentProgram(
+        tvgId: String?,
+        channelName: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): EpgProgram? {
         return synchronized(lock) {
-            val id = resolveChannelId(tvgId, channelName)
-            if (id == null) null else epgData[id]?.firstOrNull { now in it.startMs..it.endMs }
+            val programs = resolveChannelIdLocked(tvgId, channelName)?.let { epgData[it] } ?: return null
+            val idx = findLiveProgramIndex(programs, nowMs)
+            if (idx != -1) programs[idx] else null
         }
     }
 
-    // Current aur Next show dono
-    fun getCurrentAndNextProgram(tvgId: String?, channelName: String): Pair<EpgProgram?, EpgProgram?> {
-        val now = System.currentTimeMillis()
+    fun getCurrentAndNextProgram(
+        tvgId: String?,
+        channelName: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): Pair<EpgProgram?, EpgProgram?> {
         return synchronized(lock) {
-            val programs = resolveChannelId(tvgId, channelName)?.let { epgData[it] }
-            if (programs == null) {
-                Pair(null, null)
+            val programs = resolveChannelIdLocked(tvgId, channelName)?.let { epgData[it] }
+                ?: return Pair(null, null)
+            val liveIdx = findLiveProgramIndex(programs, nowMs)
+            if (liveIdx != -1) {
+                Pair(programs[liveIdx], programs.getOrNull(liveIdx + 1))
             } else {
-                val idx = programs.indexOfFirst { now in it.startMs..it.endMs }
-                if (idx != -1) {
-                    Pair(programs[idx], programs.getOrNull(idx + 1))
-                } else {
-                    Pair(null, programs.firstOrNull { it.startMs > now })
-                }
+                val nextIdx = findFirstUpcomingIndex(programs, nowMs)
+                Pair(null, if (nextIdx != -1) programs[nextIdx] else null)
             }
+        }
+    }
+
+    /**
+     * Returns current live program (if any) followed by upcoming sorted shows for horizontal scrolling.
+     */
+    fun getCurrentAndUpcomingPrograms(
+        tvgId: String?,
+        channelName: String,
+        maxCount: Int = 10,
+        nowMs: Long = System.currentTimeMillis()
+    ): List<EpgProgram> {
+        if (maxCount <= 0) return emptyList()
+        return synchronized(lock) {
+            val programs = resolveChannelIdLocked(tvgId, channelName)?.let { epgData[it] }
+                ?: return emptyList()
+            val liveIdx = findLiveProgramIndex(programs, nowMs)
+            val startIdx = if (liveIdx != -1) liveIdx else findFirstUpcomingIndex(programs, nowMs)
+            if (startIdx == -1) return emptyList()
+
+            val endExclusive = (startIdx + maxCount).coerceAtMost(programs.size)
+            val result = ArrayList<EpgProgram>(endExclusive - startIdx)
+            for (i in startIdx until endExclusive) {
+                result.add(programs[i])
+            }
+            result
         }
     }
 }
