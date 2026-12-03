@@ -5,15 +5,12 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
-import java.util.regex.Pattern
 
 /**
  * Resolves M3U catchup templates (`default`, `append`, `shift`, `flussonic`, `xc`)
  * into playable catchup URLs and per-catchup Channel header overrides.
  */
 object CatchupUrlBuilder {
-
-    private val PLACEHOLDER_PATTERN = Pattern.compile("""\$\{([^}]+)}|\{([^}]+)}""")
 
     data class CatchupPlayRequest(
         val playbackChannel: Channel,
@@ -149,19 +146,28 @@ object CatchupUrlBuilder {
         endMs: Long,
         nowMs: Long = System.currentTimeMillis()
     ): String {
-        val matcher = PLACEHOLDER_PATTERN.matcher(template)
-        val sb = StringBuffer(template.length + 32)
-        while (matcher.find()) {
-            val isDollarToken = matcher.group(1) != null
-            val token = (matcher.group(1) ?: matcher.group(2)).orEmpty().trim()
-            val replacement = evaluateToken(token, isDollarToken, startMs, endMs, nowMs)
-            matcher.appendReplacement(
-                sb,
-                java.util.regex.Matcher.quoteReplacement(replacement ?: matcher.group(0))
-            )
+        val out = StringBuilder(template.length + 32)
+        var i = 0
+        while (i < template.length) {
+            val ch = template[i]
+            val isDollar = ch == '$' && i + 1 < template.length && template[i + 1] == '{'
+            if (isDollar || ch == '{') {
+                val openIdx = if (isDollar) i + 1 else i
+                val closeIdx = template.indexOf('}', openIdx + 1)
+                if (closeIdx != -1) {
+                    val token = template.substring(openIdx + 1, closeIdx).trim()
+                    val replacement = evaluateToken(token, isDollar, startMs, endMs, nowMs)
+                    if (replacement != null) {
+                        out.append(replacement)
+                        i = closeIdx + 1
+                        continue
+                    }
+                }
+            }
+            out.append(ch)
+            i++
         }
-        matcher.appendTail(sb)
-        return sb.toString()
+        return out.toString()
     }
 
     private fun evaluateToken(

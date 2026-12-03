@@ -83,5 +83,16 @@ class CatchupParserAndUrlTest {
             "https://cdn.test/live/index.mpd?begin=${startMs / 1000L}&end=$expectedEndSec",
             startOverReq!!.playbackChannel.url
         )
+
+        val dollarAndUnknown = CatchupUrlBuilder.expandTemplate(
+            "https://cdn.test/\${start}/\${end}/{unknown}/{unclosed",
+            startMs = startMs,
+            endMs = endMs,
+            nowMs = nowMs
+        )
+        assertEquals(
+            "https://cdn.test/${startMs / 1000L}/${endMs / 1000L}/{unknown}/{unclosed",
+            dollarAndUnknown
+        )
     }
 }
