@@ -1483,7 +1483,7 @@ class MainActivity : AppCompatActivity() {
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val amplitude = if (vibrator.hasAmplitudeControl()) 255 else VibrationEffect.DEFAULT_AMPLITUDE
-                val effect = VibrationEffect.createOneShot(1L, amplitude)
+                val effect = VibrationEffect.createOneShot(5L, amplitude)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     val attrs = VibrationAttributes.Builder()
                         .setUsage(VibrationAttributes.USAGE_TOUCH)
@@ -1494,7 +1494,7 @@ class MainActivity : AppCompatActivity() {
                 }
             } else {
                 @Suppress("DEPRECATION")
-                vibrator.vibrate(1L)
+                vibrator.vibrate(5L)
             }
         }
     }
