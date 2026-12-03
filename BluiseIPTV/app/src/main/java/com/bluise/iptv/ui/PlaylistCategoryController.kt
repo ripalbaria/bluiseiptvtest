@@ -480,7 +480,6 @@ class PlaylistCategoryController(
     }
 
     fun shutdown() {
-        currentLoadTask?.cancel(true)
-        reloadThread?.interrupt()
+        cancelActiveLoads()
     }
 }
