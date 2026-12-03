@@ -18,6 +18,10 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.VibrationAttributes
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.provider.OpenableColumns
 import android.text.Editable
 import android.text.TextWatcher
@@ -160,6 +164,7 @@ class MainActivity : AppCompatActivity() {
 
     private var wasPausedByUser = false
     private var pausedOnStop = false
+    private var pendingFirstFrameHaptic = false
 
     private lateinit var audioManager: AudioManager
     private lateinit var playlistController: PlaylistCategoryController
@@ -1150,6 +1155,7 @@ class MainActivity : AppCompatActivity() {
         isManualTrackOverride = false
         wasPausedByUser = false
         pausedOnStop = false
+        pendingFirstFrameHaptic = true
         lastErrorTime = 0L
         autoRetryCount = 0
 
@@ -1191,6 +1197,13 @@ class MainActivity : AppCompatActivity() {
 
                     override fun onPlaybackStateChanged(playbackState: Int) {
                         updatePlayButtonIcon()
+                    }
+
+                    override fun onRenderedFirstFrame() {
+                        if (pendingFirstFrameHaptic) {
+                            pendingFirstFrameHaptic = false
+                            triggerFirstFrameHaptic()
+                        }
                     }
 
                     override fun onPlayerError(error: PlaybackException) {
@@ -1439,6 +1452,7 @@ class MainActivity : AppCompatActivity() {
     fun releasePlayer() {
         wasPausedByUser = false
         pausedOnStop = false
+        pendingFirstFrameHaptic = false
 
         retryRunnable?.let { handler.removeCallbacks(it) }
         retryRunnable = null
@@ -1453,6 +1467,36 @@ class MainActivity : AppCompatActivity() {
         player?.release()
         player = null
         PlayerEngine.release()
+    }
+
+    private fun triggerFirstFrameHaptic() {
+        if (TvManager.isTvMode) return
+        runCatching {
+            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            } ?: return
+
+            if (!vibrator.hasVibrator()) return
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val amplitude = if (vibrator.hasAmplitudeControl()) 255 else VibrationEffect.DEFAULT_AMPLITUDE
+                val effect = VibrationEffect.createOneShot(15L, amplitude)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    val attrs = VibrationAttributes.Builder()
+                        .setUsage(VibrationAttributes.USAGE_TOUCH)
+                        .build()
+                    vibrator.vibrate(effect, attrs)
+                } else {
+                    vibrator.vibrate(effect)
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(15L)
+            }
+        }
     }
 
     private fun playNextChannel() {
