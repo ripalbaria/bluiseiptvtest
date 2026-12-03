@@ -23,7 +23,10 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.bluise.iptv.TvManager
+import com.bluise.iptv.core.CatchupUrlBuilder
 import com.bluise.iptv.core.Channel
+import com.bluise.iptv.core.EpgManager
+import com.bluise.iptv.core.EpgProgram
 import com.bluise.iptv.core.PlayerEngine
 
 /**
@@ -50,6 +53,10 @@ class PlaybackController(
     var player: ExoPlayer? = null
         private set
     var currentPlayingChannel: Channel? = null
+        private set
+    var activeCatchupProgram: EpgProgram? = null
+        private set
+    var isStartOverSession: Boolean = false
         private set
     var lastPlayedIndex: Int = -1
         private set
@@ -126,7 +133,62 @@ class PlaybackController(
     }
 
     fun playChannel(channel: Channel) {
-        if (channel.url.isEmpty()) return
+        playChannelInternal(
+            playbackChannel = channel,
+            syncChannel = channel,
+            catchupProgram = null,
+            isStartOver = false,
+            forceStaticVod = false
+        )
+    }
+
+    fun playCatchupProgram(
+        baseChannel: Channel,
+        program: EpgProgram,
+        isStartOver: Boolean = false
+    ): Boolean {
+        val request = CatchupUrlBuilder.buildCatchupRequest(
+            baseChannel = baseChannel,
+            program = program,
+            isStartOver = isStartOver
+        ) ?: run {
+            Toast.makeText(activity, "Catchup unavailable for this channel", Toast.LENGTH_SHORT).show()
+            return false
+        }
+        playChannelInternal(
+            playbackChannel = request.playbackChannel,
+            syncChannel = baseChannel,
+            catchupProgram = program,
+            isStartOver = isStartOver,
+            forceStaticVod = true
+        )
+        return true
+    }
+
+    fun returnToLiveChannel(): Boolean {
+        val base = currentPlayingChannel ?: return false
+        playChannel(base)
+        return true
+    }
+
+    fun startOverCurrentLiveProgram(): Boolean {
+        val base = currentPlayingChannel ?: return false
+        if (!base.hasCatchupSupport()) return false
+        val liveProg = EpgManager.getCurrentProgram(base.tvgId, base.name) ?: run {
+            Toast.makeText(activity, "No live EPG program to restart", Toast.LENGTH_SHORT).show()
+            return false
+        }
+        return playCatchupProgram(base, liveProg, isStartOver = true)
+    }
+
+    private fun playChannelInternal(
+        playbackChannel: Channel,
+        syncChannel: Channel,
+        catchupProgram: EpgProgram?,
+        isStartOver: Boolean,
+        forceStaticVod: Boolean
+    ) {
+        if (playbackChannel.url.isEmpty()) return
 
         isManualTrackOverride = false
         wasPausedByUser = false
@@ -139,8 +201,10 @@ class PlaybackController(
         retryRunnable = null
 
         try {
-            currentPlayingChannel = channel
-            lastPlayedIndex = allChannelsProvider().indexOf(channel)
+            currentPlayingChannel = syncChannel
+            activeCatchupProgram = catchupProgram
+            isStartOverSession = isStartOver
+            lastPlayedIndex = allChannelsProvider().indexOf(syncChannel)
 
             if (player == null) {
                 val created = PlayerEngine.createPlayer(activity)
@@ -160,10 +224,16 @@ class PlaybackController(
             trackBuilder.setForceHighestSupportedBitrate(videoMode == 2)
             player!!.trackSelectionParameters = trackBuilder.build()
 
-            onBeforeChannelStart(channel)
-            PlayerEngine.playChannel(activity, player!!, channel)
+            onBeforeChannelStart(syncChannel)
+            PlayerEngine.playChannel(
+                context = activity,
+                player = player!!,
+                channel = playbackChannel,
+                forceStaticVod = forceStaticVod,
+                syncChannel = syncChannel
+            )
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to play channel (${PlayerEngine.sanitizeUrlForLog(channel.url)})", e)
+            Log.e(TAG, "Failed to play channel (${PlayerEngine.sanitizeUrlForLog(playbackChannel.url)})", e)
         }
     }
 
@@ -189,6 +259,8 @@ class PlaybackController(
         wasPausedByUser = false
         pausedOnStop = false
         pendingFirstFrameHaptic = false
+        activeCatchupProgram = null
+        isStartOverSession = false
 
         retryRunnable?.let { handler.removeCallbacks(it) }
         retryRunnable = null

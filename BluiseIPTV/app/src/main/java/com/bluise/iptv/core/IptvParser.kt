@@ -1,6 +1,7 @@
 package com.bluise.iptv.core
 
 import android.util.Log
+import androidx.media3.common.MimeTypes
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.InputStream
@@ -48,6 +49,10 @@ class IptvParser {
     private var currentCookie: String?     = null
     private var currentReferer: String?    = null
     private var currentDrmScheme: String?  = null
+    private var currentCatchupType: String? = null
+    private var currentCatchupDays: Int    = -1
+    private var currentCatchupSource: String? = null
+    private var currentMimeTypeHint: String? = null
     private val currentHeaders             = HashMap<String, String>()
     private var insideExtInf               = false
 
@@ -103,7 +108,7 @@ class IptvParser {
 
     private fun handleExtInf(line: String) {
         insideExtInf = true
-        val lastComma = line.lastIndexOf(',')
+        val lastComma = findLastUnquotedComma(line)
         
         val fallbackTitle = if (lastComma != -1 && lastComma < line.length - 1) {
             line.substring(lastComma + 1).trim().ifEmpty { null }
@@ -123,12 +128,29 @@ class IptvParser {
                 "keyid", "kid", "drm-keyid" -> currentKeyId = attrVal.replace("-", "")
                 "key", "license_key", "licence_key", "drm-key" -> currentKey = attrVal
                 "user-agent"                -> if (currentUa == null) currentUa = attrVal
+                "catchup", "catchup-type"   -> currentCatchupType = attrVal
+                "catchup-days", "tvg-rec", "timeshift" -> {
+                    attrVal.toIntOrNull()?.let { currentCatchupDays = it.coerceIn(0, 30) }
+                }
+                "catchup-source"            -> currentCatchupSource = attrVal
             }
         }
         
         if (currentTitle.isNullOrEmpty()) {
             currentTitle = fallbackTitle
         }
+    }
+
+    private fun findLastUnquotedComma(line: String): Int {
+        var inQuotes = false
+        var lastComma = -1
+        for (i in line.indices) {
+            when (line[i]) {
+                '"' -> inQuotes = !inQuotes
+                ',' -> if (!inQuotes) lastComma = i
+            }
+        }
+        return lastComma
     }
 
     private fun handleExtGrp(line: String) {
@@ -171,6 +193,15 @@ class IptvParser {
         if (propVal.isEmpty()) return
 
         when (propKey) {
+            "inputstream.adaptive.manifest_type" -> {
+                currentMimeTypeHint = when (propVal.lowercase()) {
+                    "mpd", "dash" -> MimeTypes.APPLICATION_MPD
+                    "hls", "m3u8" -> MimeTypes.APPLICATION_M3U8
+                    "ism", "ss" -> MimeTypes.APPLICATION_SS
+                    else -> currentMimeTypeHint
+                }
+            }
+
             "inputstream.adaptive.license_type", 
             "inputstream.adaptive.licence_type"   -> currentDrmScheme = propVal
             
@@ -226,6 +257,12 @@ class IptvParser {
         val finalTitle = currentTitle?.takeIf { it.isNotBlank() } ?: rawUrl.substringAfterLast("/").substringBefore("?").substringBefore(".").ifEmpty { "Unknown" }
         val finalGroup = currentGroup?.takeIf { it.isNotBlank() } ?: "Others"
 
+        val resolvedCatchupDays = when {
+            currentCatchupDays >= 0 -> currentCatchupDays
+            !currentCatchupSource.isNullOrBlank() || !currentCatchupType.isNullOrBlank() -> 7
+            else -> 0
+        }
+
         channels.add(
             Channel(
                 name          = finalTitle,
@@ -240,7 +277,11 @@ class IptvParser {
                 drmKeyId      = currentKeyId,
                 drmKey        = currentKey,
                 drmScheme     = currentDrmScheme,
-                customHeaders = if (currentHeaders.isEmpty()) null else HashMap(currentHeaders)
+                customHeaders = if (currentHeaders.isEmpty()) null else HashMap(currentHeaders),
+                catchupType   = currentCatchupType,
+                catchupDays   = resolvedCatchupDays,
+                catchupSource = currentCatchupSource,
+                mimeTypeHint  = currentMimeTypeHint
             )
         )
         resetState()
@@ -495,6 +536,8 @@ class IptvParser {
         currentTitle = null; currentTvgId = null; currentLogo = null; currentGroup = null // 🔥 NAYA ADD KIYA: currentTvgId = null
         currentLicenseKey = null; currentKeyId = null; currentKey = null
         currentUa = null; currentCookie = null; currentReferer = null; currentDrmScheme = null
+        currentCatchupType = null; currentCatchupDays = -1
+        currentCatchupSource = null; currentMimeTypeHint = null
         currentHeaders.clear(); insideExtInf = false
     }
 }

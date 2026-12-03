@@ -477,17 +477,23 @@ class PlayerEngine {
             mainHandler.removeCallbacksAndMessages(null)
         }
 
-        fun playChannel(context: Context, player: ExoPlayer, channel: Channel) {
+        fun playChannel(
+            context: Context,
+            player: ExoPlayer,
+            channel: Channel,
+            forceStaticVod: Boolean = false,
+            syncChannel: Channel = channel
+        ) {
             configureDohFromPrefs(context)
             activeProbeCall?.cancel()
             activeProbeCall = null
-            setAudioSyncOffsetMs(getChannelAudioSyncMs(context, channel))
+            setAudioSyncOffsetMs(getChannelAudioSyncMs(context, syncChannel))
             val currentGeneration = playbackGeneration.incrementAndGet()
 
             val streamUrl = channel.url.trim()
             if (streamUrl.isEmpty()) return
 
-            launchPlayback(context, player, channel, streamUrl, currentGeneration)
+            launchPlayback(context, player, channel, streamUrl, forceStaticVod, currentGeneration)
         }
 
         internal fun sanitizeUrlForLog(rawUrl: String): String {
@@ -526,11 +532,12 @@ class PlayerEngine {
             player: ExoPlayer,
             channel: Channel,
             streamUrl: String,
+            forceStaticVod: Boolean,
             generation: Int
         ) {
             val headers = buildHeaders(channel)
             val userAgent = headers["User-Agent"] ?: DEFAULT_USER_AGENT
-            val knownMimeType = inferMimeType(streamUrl)
+            val knownMimeType = inferMimeType(streamUrl) ?: channel.mimeTypeHint
 
             // Is playback ka apna cookie jar: probe + playback + DRM teeno share karenge
             val jar = ChannelCookieJar()
@@ -538,16 +545,16 @@ class PlayerEngine {
             Log.d(TAG, "PLAY url=${sanitizeUrlForLog(streamUrl)} hasCookie=${headers.containsKey("Cookie")}")
 
             if (knownMimeType != null || isDirectStreamOrMacPortal(streamUrl)) {
-                val isLive = inferIsLiveStream(streamUrl, knownMimeType, null)
+                val isLive = if (forceStaticVod) false else inferIsLiveStream(streamUrl, knownMimeType, null)
                 startPlayback(context, player, channel, headers, userAgent, streamUrl, knownMimeType, isLive, jar, generation)
             } else {
-                val cachedMime = getCachedProbeMime(streamUrl)
+                val cachedMime = if (forceStaticVod) null else getCachedProbeMime(streamUrl)
                 if (cachedMime != null) {
                     val resolvedMime = resolveCachedMimeType(cachedMime)
                     val isLive = inferIsLiveStream(streamUrl, resolvedMime, null)
                     startPlayback(context, player, channel, headers, userAgent, streamUrl, resolvedMime, isLive, jar, generation)
                 } else {
-                    probeAndPlay(context, player, channel, headers, userAgent, streamUrl, jar, generation)
+                    probeAndPlay(context, player, channel, headers, userAgent, streamUrl, forceStaticVod, jar, generation)
                 }
             }
         }
@@ -559,6 +566,7 @@ class PlayerEngine {
             headers: Map<String, String>,
             userAgent: String,
             url: String,
+            forceStaticVod: Boolean,
             jar: ChannelCookieJar,
             generation: Int
         ) {
@@ -573,7 +581,7 @@ class PlayerEngine {
                 override fun onFailure(call: Call, e: IOException) {
                     if (generation != playbackGeneration.get()) return
                     Log.w(TAG, "Probe failed for ${sanitizeUrlForLog(url)}: ${e.message}")
-                    val isLive = inferIsLiveStream(url, null, null)
+                    val isLive = if (forceStaticVod) false else inferIsLiveStream(url, null, null)
                     mainHandler.post {
                         if (generation == playbackGeneration.get()) {
                             startPlayback(context, player, channel, headers, userAgent, url, null, isLive, jar, generation)
@@ -586,9 +594,10 @@ class PlayerEngine {
                         if (generation != playbackGeneration.get()) return
 
                         val probeResult = detectUrlAndMimeFromResponse(url, res)
-                        if (res.isSuccessful && probeResult.cacheable) {
+                        if (!forceStaticVod && res.isSuccessful && probeResult.cacheable) {
                             putCachedProbeMime(url, probeResult.mimeType)
                         }
+                        val resolvedIsLive = if (forceStaticVod) false else probeResult.isLive
 
                         mainHandler.post {
                             if (generation == playbackGeneration.get()) {
@@ -600,7 +609,7 @@ class PlayerEngine {
                                     userAgent,
                                     probeResult.url,
                                     probeResult.mimeType,
-                                    probeResult.isLive,
+                                    resolvedIsLive,
                                     jar,
                                     generation
                                 )

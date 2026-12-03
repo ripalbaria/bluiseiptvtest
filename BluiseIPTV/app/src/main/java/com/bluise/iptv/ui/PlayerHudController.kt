@@ -1,5 +1,6 @@
 package com.bluise.iptv.ui
 
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Handler
@@ -23,6 +24,7 @@ import com.bluise.iptv.R
 import com.bluise.iptv.TvManager
 import com.bluise.iptv.core.Channel
 import com.bluise.iptv.core.EpgManager
+import com.bluise.iptv.core.EpgProgram
 import com.bumptech.glide.Glide
 import com.bumptech.glide.request.RequestOptions
 import java.text.SimpleDateFormat
@@ -63,6 +65,8 @@ class PlayerHudController(
         private set
     var btnBack: Button? = null
         private set
+    var btnCatchupAction: Button? = null
+        private set
 
     private var epgStripLayout: LinearLayout? = null
     private var epgChannelLogo: ImageView? = null
@@ -82,7 +86,9 @@ class PlayerHudController(
 
     private var playerProvider: () -> Player? = { null }
     private var channelProvider: () -> Channel? = { null }
+    private var catchupProgramProvider: () -> EpgProgram? = { null }
     private var isFullscreenProvider: () -> Boolean = { false }
+    private var onCatchupActionClick: () -> Unit = {}
 
     val hideControlsRunnable = Runnable {
         controlsContainer?.visibility = View.GONE
@@ -97,6 +103,7 @@ class PlayerHudController(
         playerView: PlayerView?,
         playerProvider: () -> Player?,
         channelProvider: () -> Channel?,
+        catchupProgramProvider: () -> EpgProgram?,
         isFullscreenProvider: () -> Boolean,
         onSeekTo: (Long) -> Unit,
         onToggleFullscreen: () -> Unit,
@@ -105,11 +112,14 @@ class PlayerHudController(
         onPrevChannel: () -> Unit,
         onNextChannel: () -> Unit,
         onCycleResizeMode: () -> Unit,
-        onBackPressed: () -> Unit
+        onBackPressed: () -> Unit,
+        onCatchupActionClick: () -> Unit
     ) {
         this.playerProvider = playerProvider
         this.channelProvider = channelProvider
+        this.catchupProgramProvider = catchupProgramProvider
         this.isFullscreenProvider = isFullscreenProvider
+        this.onCatchupActionClick = onCatchupActionClick
 
         playerContainer = activity.findViewById(R.id.playerContainer)
         controlsContainer = activity.findViewById(R.id.controlsContainer)
@@ -127,6 +137,11 @@ class PlayerHudController(
         btnScale = activity.findViewById(R.id.btnScale)
         btnQuality = activity.findViewById(R.id.btnQuality)
         btnBack = activity.findViewById(R.id.btnBackToPlaylists)
+        btnCatchupAction = activity.findViewById(R.id.btnCatchupAction)
+        btnCatchupAction?.setOnClickListener {
+            onCatchupActionClick()
+            showControls()
+        }
         btnPlay = activity.findViewById(R.id.btnPlay)
         btnRew = activity.findViewById(R.id.btnRew)
         btnFwd = activity.findViewById(R.id.btnFwd)
@@ -371,10 +386,37 @@ class PlayerHudController(
                         tvCurrentTime?.text = "00:00"
                     }
 
-                    updateEpgStrip(channelProvider())
+                    val ch = channelProvider()
+                    val catchupProg = catchupProgramProvider()
+                    updateCatchupActionButton(ch, catchupProg)
+                    updateEpgStrip(ch, catchupProg)
                     handler.removeCallbacks(this)
                     handler.postDelayed(this, 1000)
                 }
+            }
+        }
+    }
+
+    fun updateCatchupActionButton(channel: Channel?, catchupProg: EpgProgram?) {
+        val btn = btnCatchupAction ?: return
+        if (TvManager.isTvMode || channel == null) {
+            btn.visibility = View.GONE
+            return
+        }
+        when {
+            catchupProg != null -> {
+                btn.text = "● LIVE"
+                btn.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#B71C1C"))
+                btn.visibility = View.VISIBLE
+            }
+            channel.hasCatchupSupport() &&
+                EpgManager.getCurrentProgram(channel.tvgId, channel.name) != null -> {
+                btn.text = "↺ Start Over"
+                btn.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#CC2A2A2A"))
+                btn.visibility = View.VISIBLE
+            }
+            else -> {
+                btn.visibility = View.GONE
             }
         }
     }
@@ -388,6 +430,7 @@ class PlayerHudController(
     fun showControls(onFallbackTvFocus: (() -> Unit)? = null) {
         controlsContainer?.visibility = View.VISIBLE
         debugText?.visibility = View.VISIBLE
+        updateCatchupActionButton(channelProvider(), catchupProgramProvider())
 
         handler.removeCallbacks(hideControlsRunnable)
         handler.postDelayed(hideControlsRunnable, 7000)
@@ -450,7 +493,7 @@ class PlayerHudController(
         channelNameOverlay?.visibility = View.GONE
     }
 
-    fun updateEpgStrip(channel: Channel?) {
+    fun updateEpgStrip(channel: Channel?, catchupProgram: EpgProgram? = catchupProgramProvider()) {
         if (channel == null || (!isFullscreenProvider() && !TvManager.isTvMode)) {
             epgStripLayout?.visibility = View.GONE
             return
@@ -472,6 +515,26 @@ class PlayerHudController(
             }
         } else {
             epgChannelLogo?.setImageResource(android.R.drawable.ic_menu_gallery)
+        }
+
+        if (catchupProgram != null) {
+            epgStripLayout?.visibility = View.VISIBLE
+            val startStr = osdTimeFormat.format(Date(catchupProgram.startMs))
+            val endStr = if (catchupProgram.endMs > 0L) osdTimeFormat.format(Date(catchupProgram.endMs)) else ""
+            epgCurrentTime?.text = if (endStr.isNotEmpty()) "$startStr - $endStr" else startStr
+            epgCurrentTitle?.text = "↺ ${catchupProgram.title}"
+
+            val p = playerProvider()
+            val dur = p?.duration ?: C.TIME_UNSET
+            val pos = p?.currentPosition ?: 0L
+            if (dur > 0L && dur != C.TIME_UNSET) {
+                epgCurrentProgress?.progress = ((pos.toFloat() / dur.toFloat()) * 100f).toInt().coerceIn(0, 100)
+            } else {
+                epgCurrentProgress?.progress = 0
+            }
+            epgNextTime?.text = ""
+            epgNextTitle?.text = "Catchup • Tap LIVE to return"
+            return
         }
 
         val (currentShow, nextShow) = EpgManager.getCurrentAndNextProgram(channel.tvgId, channel.name)

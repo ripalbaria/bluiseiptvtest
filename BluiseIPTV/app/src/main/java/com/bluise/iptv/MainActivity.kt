@@ -177,7 +177,13 @@ class MainActivity : AppCompatActivity() {
                 hideOverlayList()
                 hudController.ensureDebugTextAttached()
                 showControls()
-                hudController.showChannelNameOverlay(ch.name)
+                val catchupProg = playbackController.activeCatchupProgram
+                val overlayTitle = if (catchupProg != null) {
+                    "${ch.name} • ↺ ${catchupProg.title}"
+                } else {
+                    ch.name
+                }
+                hudController.showChannelNameOverlay(overlayTitle)
                 hudController.playerContainer?.visibility = View.VISIBLE
                 btnSettings?.visibility = View.GONE
                 if (TvManager.isTvMode && !isFullscreen) {
@@ -453,6 +459,7 @@ class MainActivity : AppCompatActivity() {
             playerView = playerView,
             playerProvider = { playbackController.player },
             channelProvider = { playbackController.currentPlayingChannel },
+            catchupProgramProvider = { playbackController.activeCatchupProgram },
             isFullscreenProvider = { isFullscreen },
             onSeekTo = { playbackController.seekTo(it) },
             onToggleFullscreen = { toggleFullscreen() },
@@ -470,7 +477,14 @@ class MainActivity : AppCompatActivity() {
             onPrevChannel = { playbackController.playPreviousChannel() },
             onNextChannel = { playbackController.playNextChannel() },
             onCycleResizeMode = { playbackController.cycleResizeMode() },
-            onBackPressed = { onBackPressedDispatcher.onBackPressed() }
+            onBackPressed = { onBackPressedDispatcher.onBackPressed() },
+            onCatchupActionClick = {
+                if (playbackController.activeCatchupProgram != null) {
+                    playbackController.returnToLiveChannel()
+                } else {
+                    playbackController.startOverCurrentLiveProgram()
+                }
+            }
         )
 
         channelListView?.layoutManager = LinearLayoutManager(this)
@@ -490,12 +504,28 @@ class MainActivity : AppCompatActivity() {
         channelAdapter = ChannelAdapter(
             isTvMode = TvManager.isTvMode,
             onChannelClick = { playbackController.playChannel(it) },
-            onChannelLongClick = onChannelLongClick
+            onChannelLongClick = onChannelLongClick,
+            onCatchupProgramClick = { ch, prog ->
+                playbackController.playCatchupProgram(ch, prog, isStartOver = false)
+            },
+            onLiveStartOverClick = { ch, prog ->
+                if (playbackController.playCatchupProgram(ch, prog, isStartOver = true)) {
+                    Toast.makeText(this, "↺ Starting '${prog.title}' from beginning", Toast.LENGTH_SHORT).show()
+                }
+            }
         )
         overlayAdapter = ChannelAdapter(
             isTvMode = TvManager.isTvMode,
             onChannelClick = { playbackController.playChannel(it) },
-            onChannelLongClick = onChannelLongClick
+            onChannelLongClick = onChannelLongClick,
+            onCatchupProgramClick = { ch, prog ->
+                playbackController.playCatchupProgram(ch, prog, isStartOver = false)
+            },
+            onLiveStartOverClick = { ch, prog ->
+                if (playbackController.playCatchupProgram(ch, prog, isStartOver = true)) {
+                    Toast.makeText(this, "↺ Starting '${prog.title}' from beginning", Toast.LENGTH_SHORT).show()
+                }
+            }
         )
         groupAdapter = GroupFolderAdapter(TvManager.isTvMode) { groupName ->
             loadGroupChannels(groupName)

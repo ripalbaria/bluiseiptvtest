@@ -25,12 +25,16 @@ import java.util.Locale
 class ChannelAdapter(
     private val isTvMode: Boolean,
     private val onChannelClick: (Channel) -> Unit,
-    private val onChannelLongClick: (Channel) -> Unit
+    private val onChannelLongClick: (Channel) -> Unit,
+    private val onCatchupProgramClick: ((Channel, EpgProgram) -> Unit)? = null,
+    private val onLiveStartOverClick: ((Channel, EpgProgram) -> Unit)? = null
 ) : RecyclerView.Adapter<ChannelAdapter.ChannelViewHolder>() {
 
     private val items = ArrayList<Channel>()
     private val epgViewPool = RecyclerView.RecycledViewPool()
     private val timeFormat = SimpleDateFormat("hh:mm a", Locale.getDefault())
+    private val dayFormat = SimpleDateFormat("dd MMM", Locale.getDefault())
+    private val dayKeyFormat = SimpleDateFormat("yyyyMMdd", Locale.getDefault())
     private val glideOptions = RequestOptions()
         .placeholder(android.R.drawable.ic_menu_gallery)
         .error(android.R.drawable.ic_menu_gallery)
@@ -60,7 +64,7 @@ class ChannelAdapter(
         private val tvChannelName: TextView = itemView.findViewById(R.id.tvChannelName)
         private val tvProgramFallback: TextView = itemView.findViewById(R.id.tvProgramFallback)
         private val rvChannelEpg: RecyclerView = itemView.findViewById(R.id.rvChannelEpg)
-        private val epgAdapter = EpgTimelineAdapter(timeFormat)
+        private val epgAdapter = EpgTimelineAdapter(timeFormat, dayFormat, dayKeyFormat)
 
         init {
             rvChannelEpg.layoutManager =
@@ -98,23 +102,38 @@ class ChannelAdapter(
             }
 
             val nowMs = System.currentTimeMillis()
-            val programs = EpgManager.getCurrentAndUpcomingPrograms(
-                channel.tvgId,
-                channel.name,
-                maxCount = 12,
+            val allowCatchup = !isTvMode && channel.hasCatchupSupport()
+            val timeline = EpgManager.getTimelineWithCatchup(
+                tvgId = channel.tvgId,
+                channelName = channel.name,
+                catchupDays = if (allowCatchup) channel.catchupDays else 0,
+                maxUpcoming = 12,
                 nowMs = nowMs
             )
 
-            if (programs.isNotEmpty()) {
+            if (timeline.programs.isNotEmpty()) {
                 tvProgramFallback.visibility = View.GONE
                 rvChannelEpg.visibility = View.VISIBLE
                 epgAdapter.submit(
-                    newPrograms = programs,
+                    newPrograms = timeline.programs,
+                    liveIndex = timeline.liveIndex,
+                    channelHasCatchup = allowCatchup,
                     nowMs = nowMs,
-                    onCardClick = { onChannelClick(channel) },
+                    onLiveOrFutureClick = { onChannelClick(channel) },
+                    onCatchupClick = { prog ->
+                        onCatchupProgramClick?.invoke(channel, prog) ?: onChannelClick(channel)
+                    },
+                    onLiveLongClick = { prog ->
+                        onLiveStartOverClick?.invoke(channel, prog) ?: onChannelLongClick(channel)
+                    },
                     onCardLongClick = { onChannelLongClick(channel) }
                 )
-                rvChannelEpg.scrollToPosition(0)
+                val scrollTarget = when {
+                    timeline.liveIndex >= 0 -> timeline.liveIndex
+                    else -> timeline.programs.lastIndex.coerceAtLeast(0)
+                }
+                (rvChannelEpg.layoutManager as? LinearLayoutManager)
+                    ?.scrollToPositionWithOffset(scrollTarget, 0)
             } else {
                 tvProgramFallback.text = "No EPG teleguide"
                 tvProgramFallback.visibility = View.VISIBLE
@@ -130,24 +149,42 @@ class ChannelAdapter(
     }
 
     private class EpgTimelineAdapter(
-        private val timeFormat: SimpleDateFormat
+        private val timeFormat: SimpleDateFormat,
+        private val dayFormat: SimpleDateFormat,
+        private val dayKeyFormat: SimpleDateFormat
     ) : RecyclerView.Adapter<EpgTimelineAdapter.EpgViewHolder>() {
 
         private val programs = ArrayList<EpgProgram>()
+        private var liveIndex: Int = -1
+        private var channelHasCatchup: Boolean = false
         private var nowMs: Long = 0L
-        private var onCardClick: (() -> Unit)? = null
+        private var todayKey: String = ""
+        private var yesterdayKey: String = ""
+        private var onLiveOrFutureClick: (() -> Unit)? = null
+        private var onCatchupClick: ((EpgProgram) -> Unit)? = null
+        private var onLiveLongClick: ((EpgProgram) -> Unit)? = null
         private var onCardLongClick: (() -> Unit)? = null
 
         fun submit(
             newPrograms: List<EpgProgram>,
+            liveIndex: Int,
+            channelHasCatchup: Boolean,
             nowMs: Long,
-            onCardClick: () -> Unit,
+            onLiveOrFutureClick: () -> Unit,
+            onCatchupClick: (EpgProgram) -> Unit,
+            onLiveLongClick: (EpgProgram) -> Unit,
             onCardLongClick: () -> Unit
         ) {
             programs.clear()
             programs.addAll(newPrograms)
+            this.liveIndex = liveIndex
+            this.channelHasCatchup = channelHasCatchup
             this.nowMs = nowMs
-            this.onCardClick = onCardClick
+            this.todayKey = dayKeyFormat.format(Date(nowMs))
+            this.yesterdayKey = dayKeyFormat.format(Date(nowMs - 86_400_000L))
+            this.onLiveOrFutureClick = onLiveOrFutureClick
+            this.onCatchupClick = onCatchupClick
+            this.onLiveLongClick = onLiveLongClick
             this.onCardLongClick = onCardLongClick
             notifyDataSetChanged()
         }
@@ -162,16 +199,27 @@ class ChannelAdapter(
 
         override fun onBindViewHolder(holder: EpgViewHolder, position: Int) {
             val prog = programs[position]
+            val isPastCatchup = prog.endMs > 0L && prog.endMs <= nowMs
             val isLive = prog.startMs <= nowMs && (prog.endMs == 0L || nowMs < prog.endMs)
-            val firstIsLive = programs.isNotEmpty() &&
-                programs[0].startMs <= nowMs &&
-                (programs[0].endMs == 0L || nowMs < programs[0].endMs)
-            val isNext = (!firstIsLive && position == 0) || (firstIsLive && position == 1)
+            val anchorProg = if (liveIndex in programs.indices) programs[liveIndex] else null
+            val anchorIsLive = anchorProg != null &&
+                anchorProg.startMs <= nowMs &&
+                (anchorProg.endMs == 0L || nowMs < anchorProg.endMs)
+            val isNext = !isPastCatchup && !isLive && liveIndex >= 0 && (
+                (!anchorIsLive && position == liveIndex) ||
+                    (anchorIsLive && position == liveIndex + 1)
+                )
 
             holder.isLiveItem = isLive
             holder.tvTitle.text = prog.title
             holder.tvTitle.setTextColor(
-                Color.parseColor(if (isLive) "#D8D8D8" else "#B0B0B0")
+                Color.parseColor(
+                    when {
+                        isLive -> "#D8D8D8"
+                        isPastCatchup -> "#D0D0D0"
+                        else -> "#B0B0B0"
+                    }
+                )
             )
             holder.tvTitle.setTypeface(null, Typeface.NORMAL)
 
@@ -185,9 +233,21 @@ class ChannelAdapter(
 
             val sTime = timeFormat.format(Date(prog.startMs))
             val eTime = if (prog.endMs > 0L) timeFormat.format(Date(prog.endMs)) else ""
-            holder.tvTime.text = if (eTime.isNotEmpty()) "$sTime - $eTime" else sTime
+            val timeRange = if (eTime.isNotEmpty()) "$sTime - $eTime" else sTime
+            val startDayKey = dayKeyFormat.format(Date(prog.startMs))
+            holder.tvTime.text = when {
+                !isPastCatchup || startDayKey == todayKey -> timeRange
+                startDayKey == yesterdayKey -> "Yest · $timeRange"
+                else -> "${dayFormat.format(Date(prog.startMs))} · $timeRange"
+            }
             holder.tvTime.setTextColor(
-                Color.parseColor(if (isLive) "#AAAAAA" else "#888888")
+                Color.parseColor(
+                    when {
+                        isLive -> "#AAAAAA"
+                        isPastCatchup -> "#8FA3A3"
+                        else -> "#888888"
+                    }
+                )
             )
 
             holder.itemView.setBackgroundResource(R.drawable.bg_epg_card_upcoming)
@@ -196,6 +256,12 @@ class ChannelAdapter(
                 isLive -> {
                     holder.tvBadge.text = "LIVE"
                     holder.tvBadge.setTextColor(Color.parseColor("#B8922A"))
+                    holder.tvBadge.setBackgroundResource(R.drawable.bg_epg_badge_next)
+                    holder.tvBadge.visibility = View.VISIBLE
+                }
+                isPastCatchup -> {
+                    holder.tvBadge.text = "↺ CATCHUP"
+                    holder.tvBadge.setTextColor(Color.parseColor("#4DB6AC"))
                     holder.tvBadge.setBackgroundResource(R.drawable.bg_epg_badge_next)
                     holder.tvBadge.visibility = View.VISIBLE
                 }
@@ -221,9 +287,19 @@ class ChannelAdapter(
                 holder.pbProgress.visibility = View.INVISIBLE
             }
 
-            holder.itemView.setOnClickListener { onCardClick?.invoke() }
+            holder.itemView.setOnClickListener {
+                if (isPastCatchup && channelHasCatchup) {
+                    onCatchupClick?.invoke(prog)
+                } else {
+                    onLiveOrFutureClick?.invoke()
+                }
+            }
             holder.itemView.setOnLongClickListener {
-                onCardLongClick?.invoke()
+                if (isLive && channelHasCatchup) {
+                    onLiveLongClick?.invoke(prog)
+                } else {
+                    onCardLongClick?.invoke()
+                }
                 true
             }
         }

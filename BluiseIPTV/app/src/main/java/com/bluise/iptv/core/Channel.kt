@@ -14,8 +14,22 @@ data class Channel(
     val drmKey: String? = null,
     val drmScheme: String? = null,
     var isFavorite: Boolean = false,
-    val customHeaders: HashMap<String, String>? = null
+    val customHeaders: HashMap<String, String>? = null,
+    val catchupType: String? = null,
+    val catchupDays: Int = 0,
+    val catchupSource: String? = null,
+    val mimeTypeHint: String? = null
 ) {
+    fun hasCatchupSupport(): Boolean {
+        val mode = catchupType?.trim()?.lowercase()
+        return catchupDays > 0 && (
+            !catchupSource.isNullOrBlank() ||
+                mode == "shift" ||
+                mode == "flussonic" ||
+                mode == "xc"
+        )
+    }
+
     // Niche ka getHeadersMap() function same rahega...
     fun getHeadersMap(): Map<String, String> {
         val headers = LinkedHashMap<String, String>()

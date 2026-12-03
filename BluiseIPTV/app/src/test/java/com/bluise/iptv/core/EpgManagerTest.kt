@@ -35,8 +35,11 @@ class EpgManagerTest {
               <programme start="20261203120000 +0530" stop="20261203130000 +0530" channel="ch1.in">
                 <title>Afternoon Beats</title>
               </programme>
+              <programme start="20261125070000 +0530" stop="20261125080000 +0530" channel="ch1.in">
+                <title>Too Old Pruned Show</title>
+              </programme>
               <programme start="20261203070000 +0530" stop="20261203080000 +0530" channel="ch1.in">
-                <title>Expired Old Show</title>
+                <title>Earlier Catchup Show</title>
               </programme>
               <programme start="20261203100000 +0530" stop="20261203110000 +0530" channel="ch1.in">
                 <title>Morning Masala</title>
@@ -57,7 +60,7 @@ class EpgManagerTest {
             customParser = KXmlParser()
         )
 
-        assertEquals(3, kept) // 07:00-08:00 expired >2h before 10:30, so pruned
+        assertEquals(4, kept) // 8-day-old show pruned; 3.5h-old catchup show kept within 7-day window
         EpgManager.setDataForTesting(epg, index)
 
         val current = EpgManager.getCurrentProgram("ch1.in", "B4U Music", nowMs)
@@ -66,6 +69,31 @@ class EpgManagerTest {
 
         val upcoming = EpgManager.getCurrentAndUpcomingPrograms("ch1.in", "B4U Music", maxCount = 5, nowMs = nowMs)
         assertEquals(listOf("Morning Masala", "Midday Hits", "Afternoon Beats"), upcoming.map { it.title })
+
+        val catchupTimeline = EpgManager.getTimelineWithCatchup(
+            tvgId = "ch1.in",
+            channelName = "B4U Music",
+            catchupDays = 7,
+            maxUpcoming = 5,
+            nowMs = nowMs
+        )
+        assertEquals(
+            listOf("Earlier Catchup Show", "Morning Masala", "Midday Hits", "Afternoon Beats"),
+            catchupTimeline.programs.map { it.title }
+        )
+        assertEquals(1, catchupTimeline.liveIndex)
+        assertEquals(1, catchupTimeline.pastCount)
+
+        val noCatchupTimeline = EpgManager.getTimelineWithCatchup(
+            tvgId = "ch1.in",
+            channelName = "B4U Music",
+            catchupDays = 0,
+            maxUpcoming = 5,
+            nowMs = nowMs
+        )
+        assertEquals(listOf("Morning Masala", "Midday Hits", "Afternoon Beats"), noCatchupTimeline.programs.map { it.title })
+        assertEquals(0, noCatchupTimeline.liveIndex)
+        assertEquals(0, noCatchupTimeline.pastCount)
 
         // Boundary check: exactly at 11:00:00, Midday Hits should be active, not Morning Masala
         val boundaryMs = EpgManager.parseTime("20261203110000 +0530")

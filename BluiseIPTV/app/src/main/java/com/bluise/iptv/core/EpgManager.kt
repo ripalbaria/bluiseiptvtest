@@ -23,6 +23,12 @@ data class EpgProgram(
     val endMs: Long
 )
 
+data class EpgTimelineResult(
+    val programs: List<EpgProgram>,
+    val liveIndex: Int,
+    val pastCount: Int
+)
+
 object EpgManager {
     private const val TAG = "EpgManagerFast"
 
@@ -57,7 +63,7 @@ object EpgManager {
     private const val KEY_CONTENT_LENGTH = "epg_content_length"
     private const val KEY_CACHED_URL = "epg_cached_url"
 
-    private const val KEEP_PAST_MS = 2 * 60 * 60 * 1000L
+    private const val KEEP_PAST_MS = 7 * 24 * 60 * 60 * 1000L
     private const val KEEP_FUTURE_MS = 48 * 60 * 60 * 1000L
 
     private const val CACHE_FILE = "epg_cache_v1.bin"
@@ -291,16 +297,20 @@ object EpgManager {
                 val chCount = input.readInt()
                 if (chCount < 0 || chCount > MAX_COUNT) throw IOException("bad channel count")
                 val epg = HashMap<String, ArrayList<EpgProgram>>(chCount * 2)
+                val titlePool = HashMap<String, String>(4096)
                 repeat(chCount) {
                     val id = input.readUTF()
                     val n = input.readInt()
                     if (n < 0 || n > MAX_COUNT) throw IOException("bad programme count")
                     val list = ArrayList<EpgProgram>(n)
                     repeat(n) {
-                        val title = input.readUTF()
+                        val rawTitle = input.readUTF()
                         val s = input.readLong()
                         val e = input.readLong()
-                        if (e == 0L || e >= minEnd) list.add(EpgProgram(title, s, e))
+                        if (e == 0L || e >= minEnd) {
+                            val title = titlePool.getOrPut(rawTitle) { rawTitle }
+                            list.add(EpgProgram(title, s, e))
+                        }
                     }
                     if (list.isNotEmpty()) {
                         sortProgramList(list)
@@ -441,6 +451,7 @@ object EpgManager {
 
         val minEnd = nowMs - KEEP_PAST_MS
         val maxStart = nowMs + KEEP_FUTURE_MS
+        val titlePool = HashMap<String, String>(4096)
         var kept = 0
 
         var eventType = parser.eventType
@@ -490,8 +501,10 @@ object EpgManager {
                         insideChannel = false
                     } else if (tagName.equals("programme", ignoreCase = true)) {
                         if (!skipProgramme && currentChannelId.isNotEmpty() && currentTitle.isNotEmpty() && startMs > 0L) {
+                            val cleanTitle = currentTitle.trim()
+                            val pooledTitle = titlePool.getOrPut(cleanTitle) { cleanTitle }
                             targetEpg.getOrPut(currentChannelId) { ArrayList() }
-                                .add(EpgProgram(currentTitle.trim(), startMs, endMs))
+                                .add(EpgProgram(pooledTitle, startMs, endMs))
                             kept++
                         }
                         insideProgramme = false
@@ -649,6 +662,65 @@ object EpgManager {
                 result.add(programs[i])
             }
             result
+        }
+    }
+
+    /**
+     * Returns past ended programmes within [catchupDays] followed by current LIVE + upcoming shows.
+     * [EpgTimelineResult.liveIndex] marks the index of the LIVE (or first upcoming) card.
+     */
+    fun getTimelineWithCatchup(
+        tvgId: String?,
+        channelName: String,
+        catchupDays: Int,
+        maxUpcoming: Int = 12,
+        nowMs: Long = System.currentTimeMillis()
+    ): EpgTimelineResult {
+        if (maxUpcoming <= 0 && catchupDays <= 0) {
+            return EpgTimelineResult(emptyList(), liveIndex = -1, pastCount = 0)
+        }
+        return synchronized(lock) {
+            val programs = resolveChannelIdLocked(tvgId, channelName)?.let { epgData[it] }
+                ?: return EpgTimelineResult(emptyList(), liveIndex = -1, pastCount = 0)
+
+            val liveIdx = findLiveProgramIndex(programs, nowMs)
+            val upcomingStartIdx = if (liveIdx != -1) liveIdx else findFirstUpcomingIndex(programs, nowMs)
+            val pastBoundaryIdx = if (upcomingStartIdx != -1) upcomingStartIdx else programs.size
+
+            val pastList = if (catchupDays > 0 && pastBoundaryIdx > 0) {
+                val minPastMs = nowMs - catchupDays.toLong() * 24L * 60L * 60L * 1000L
+                val past = ArrayList<EpgProgram>()
+                for (i in 0 until pastBoundaryIdx) {
+                    val p = programs[i]
+                    if (p.endMs > p.startMs && p.endMs >= minPastMs && p.endMs <= nowMs) {
+                        past.add(p)
+                    }
+                }
+                past
+            } else {
+                emptyList()
+            }
+
+            val futureCount = if (upcomingStartIdx != -1 && maxUpcoming > 0) {
+                (upcomingStartIdx + maxUpcoming).coerceAtMost(programs.size) - upcomingStartIdx
+            } else {
+                0
+            }
+
+            val combined = ArrayList<EpgProgram>(pastList.size + futureCount)
+            combined.addAll(pastList)
+            if (futureCount > 0) {
+                for (i in upcomingStartIdx until (upcomingStartIdx + futureCount)) {
+                    combined.add(programs[i])
+                }
+            }
+
+            val anchorIdx = if (futureCount > 0) pastList.size else -1
+            EpgTimelineResult(
+                programs = combined,
+                liveIndex = anchorIdx,
+                pastCount = pastList.size
+            )
         }
     }
 }

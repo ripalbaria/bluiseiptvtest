@@ -177,6 +177,26 @@
                         android:layout_marginLeft="10dp"
                         android:layout_marginTop="10dp"/>
 
+                    <Button
+                        android:id="@+id/btnCatchupAction"
+                        android:layout_width="wrap_content"
+                        android:layout_height="34dp"
+                        android:layout_alignParentEnd="true"
+                        android:layout_alignParentTop="true"
+                        android:layout_marginEnd="14dp"
+                        android:layout_marginTop="14dp"
+                        android:minWidth="0dp"
+                        android:minHeight="0dp"
+                        android:paddingLeft="12dp"
+                        android:paddingRight="12dp"
+                        android:text="↺ Start Over"
+                        android:textAllCaps="false"
+                        android:textSize="12sp"
+                        android:textStyle="bold"
+                        android:textColor="#FFFFFF"
+                        android:backgroundTint="#CC2A2A2A"
+                        android:visibility="gone" />
+
                                         <!-- 🔥 NAYI EPG STRIP (Controls ke theek upar) -->
                     <LinearLayout
                         android:id="@+id/epg_strip_layout"
