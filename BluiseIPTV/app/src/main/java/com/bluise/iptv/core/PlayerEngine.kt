@@ -729,8 +729,8 @@ class PlayerEngine {
                         .setMinOffsetMs(10_000)
                         .setTargetOffsetMs(30_000)
                         .setMaxOffsetMs(45_000)
-                        .setMinPlaybackSpeed(0.96f)
-                        .setMaxPlaybackSpeed(1.04f)
+                        .setMinPlaybackSpeed(1f)
+                        .setMaxPlaybackSpeed(1f)
                         .build()
                 )
             }

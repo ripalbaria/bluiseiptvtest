@@ -47,8 +47,8 @@ class PlayerEngineConfigTest {
 
         val liveItem = PlayerEngine.buildMediaItemBuilder("https://cdn.example.com/live.m3u8", null, isLiveStream = true).build()
         assertEquals(30_000L, liveItem.liveConfiguration.targetOffsetMs)
-        assertEquals(0.96f, liveItem.liveConfiguration.minPlaybackSpeed)
-        assertEquals(1.04f, liveItem.liveConfiguration.maxPlaybackSpeed)
+        assertEquals(1f, liveItem.liveConfiguration.minPlaybackSpeed)
+        assertEquals(1f, liveItem.liveConfiguration.maxPlaybackSpeed)
     }
 
     @Test
