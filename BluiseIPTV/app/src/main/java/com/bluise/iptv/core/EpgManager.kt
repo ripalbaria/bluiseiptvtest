@@ -62,12 +62,14 @@ object EpgManager {
     private const val KEY_LAST_MODIFIED = "epg_last_modified"
     private const val KEY_CONTENT_LENGTH = "epg_content_length"
     private const val KEY_CACHED_URL = "epg_cached_url"
+    private const val KEY_SCHEMA_VERSION = "epg_cache_schema_ver"
+    private const val CACHE_SCHEMA_VERSION = 2
 
     private const val KEEP_PAST_MS = 7 * 24 * 60 * 60 * 1000L
     private const val KEEP_FUTURE_MS = 48 * 60 * 60 * 1000L
 
-    private const val CACHE_FILE = "epg_cache_v1.bin"
-    private const val CACHE_MAGIC = 0x45504731 // "EPG1"
+    private const val CACHE_FILE = "epg_cache_v2.bin"
+    private const val CACHE_MAGIC = 0x45504732 // "EPG2"
     private const val MAX_COUNT = 5_000_000
 
     @Volatile
@@ -118,6 +120,7 @@ object EpgManager {
         loadedUrl = ""
 
         runCatching { File(appCtx.cacheDir, CACHE_FILE).delete() }
+        runCatching { File(appCtx.cacheDir, "epg_cache_v1.bin").delete() }
         appCtx.getSharedPreferences(META_PREFS, Context.MODE_PRIVATE)
             .edit()
             .clear()
@@ -158,6 +161,9 @@ object EpgManager {
             val t0 = System.currentTimeMillis()
             try {
                 PlayerEngine.configureDohFromPrefs(appCtx)
+                if (metaPrefs.getInt(KEY_SCHEMA_VERSION, 1) != CACHE_SCHEMA_VERSION) {
+                    clearCacheAndMemory(appCtx)
+                }
                 val cachedUrl = metaPrefs.getString(KEY_CACHED_URL, "").orEmpty()
 
                 if (cachedUrl.isNotEmpty() && cachedUrl != epgUrl) {
@@ -267,6 +273,7 @@ object EpgManager {
                         .putString(KEY_ETAG, remoteEtag)
                         .putString(KEY_LAST_MODIFIED, remoteLastMod)
                         .putLong(KEY_CONTENT_LENGTH, remoteLength)
+                        .putInt(KEY_SCHEMA_VERSION, CACHE_SCHEMA_VERSION)
                         .apply()
                 }
             } catch (e: Exception) {
