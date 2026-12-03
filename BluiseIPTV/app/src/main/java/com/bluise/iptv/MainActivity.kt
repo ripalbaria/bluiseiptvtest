@@ -1293,15 +1293,13 @@ class MainActivity : AppCompatActivity() {
                         }
 
                         if (targetGroupIndex != -1 && targetTrackIndex != -1) {
-                            val groupWrapper = tracks.groups[targetGroupIndex]
-                            val targetGroup = groupWrapper.mediaTrackGroup
+                            val targetGroup = tracks.groups[targetGroupIndex].mediaTrackGroup
                             val currentParams = player!!.trackSelectionParameters
                             val overrideConfig = currentParams.overrides[targetGroup]
-                            val isAlreadySelected = groupWrapper.isTrackSelected(targetTrackIndex)
                             val isAlreadyLocked = overrideConfig != null &&
                                 overrideConfig.trackIndices.contains(targetTrackIndex)
 
-                            if (!isAlreadySelected && !isAlreadyLocked) {
+                            if (!isAlreadyLocked) {
                                 val builder = currentParams.buildUpon()
                                 builder.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
                                 builder.setOverrideForType(TrackSelectionOverride(targetGroup, targetTrackIndex))
