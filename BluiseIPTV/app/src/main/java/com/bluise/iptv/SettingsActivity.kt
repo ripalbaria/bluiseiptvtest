@@ -6,10 +6,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
+import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -21,6 +23,8 @@ import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.bluise.iptv.core.BackupHelper
 import com.bluise.iptv.core.EpgManager
 import com.bluise.iptv.core.PlayerEngine
@@ -65,7 +69,16 @@ class SettingsActivity : AppCompatActivity() {
 
         val scrollView = ScrollView(this).apply {
             isFillViewport = true
+            setBackgroundColor(Color.parseColor("#1A1A1A"))
             addView(layout)
+        }
+
+        ViewCompat.setOnApplyWindowInsetsListener(scrollView) { _, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            layout.setPadding(50 + bars.left, 50 + bars.top, 50 + bars.right, 50 + bars.bottom)
+            insets
         }
 
         // ==========================================
@@ -106,13 +119,15 @@ class SettingsActivity : AppCompatActivity() {
         layout.addView(epgTitle)
 
         val etEpgUrl = EditText(this).apply {
+            id = View.generateViewId()
             hint = "Enter EPG XMLTV URL (leave empty to disable)"
             setTextColor(Color.WHITE)
             setHintTextColor(Color.GRAY)
             setBackgroundColor(Color.parseColor("#2A2A2A"))
             setPadding(24, 24, 24, 24)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-            maxLines = 3
+            isSingleLine = true
+            imeOptions = EditorInfo.IME_ACTION_DONE
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -121,6 +136,7 @@ class SettingsActivity : AppCompatActivity() {
         layout.addView(etEpgUrl)
 
         val btnClearEpg = Button(this).apply {
+            id = View.generateViewId()
             text = "Clear EPG URL"
             setBackgroundColor(Color.parseColor("#333333"))
             setTextColor(Color.WHITE)
@@ -160,6 +176,7 @@ class SettingsActivity : AppCompatActivity() {
         layout.addView(dohGroup)
 
         val btnSave = Button(this).apply {
+            id = View.generateViewId()
             text = "Save Settings"
             setBackgroundColor(Color.DKGRAY)
             setTextColor(Color.WHITE)
@@ -184,6 +201,7 @@ class SettingsActivity : AppCompatActivity() {
         layout.addView(backupTitle)
 
         val btnBackup = Button(this).apply {
+            id = View.generateViewId()
             text = "Backup Settings & Playlist"
             setBackgroundColor(Color.parseColor("#2C3E50"))
             setTextColor(Color.WHITE)
@@ -195,6 +213,7 @@ class SettingsActivity : AppCompatActivity() {
         layout.addView(btnBackup)
 
         val btnRestore = Button(this).apply {
+            id = View.generateViewId()
             text = "Restore Settings"
             setBackgroundColor(Color.parseColor("#2C3E50"))
             setTextColor(Color.WHITE)
@@ -238,15 +257,38 @@ class SettingsActivity : AppCompatActivity() {
                 btnSave, btnBackup, btnRestore
             )
 
+            rbHigh.nextFocusDownId = etEpgUrl.id
+            etEpgUrl.nextFocusUpId = rbHigh.id
+            etEpgUrl.nextFocusDownId = btnClearEpg.id
+            btnClearEpg.nextFocusUpId = etEpgUrl.id
+            btnClearEpg.nextFocusDownId = rbDohOff.id
+            rbDohOff.nextFocusUpId = btnClearEpg.id
+            rbDohAdguard.nextFocusDownId = btnSave.id
+            btnSave.nextFocusUpId = rbDohAdguard.id
+            btnSave.nextFocusDownId = btnBackup.id
+            btnBackup.nextFocusUpId = btnSave.id
+            btnBackup.nextFocusDownId = btnRestore.id
+            btnRestore.nextFocusUpId = btnBackup.id
+
             val focusListener = View.OnFocusChangeListener { v, hasFocus ->
-                val defaultBg = when (v) {
+                val defaultBgColor = when (v) {
                     btnBackup, btnRestore -> Color.parseColor("#2C3E50")
                     btnSave -> Color.DKGRAY
                     btnClearEpg -> Color.parseColor("#333333")
                     etEpgUrl -> Color.parseColor("#2A2A2A")
                     else -> Color.TRANSPARENT
                 }
-                v.setBackgroundColor(if (hasFocus) Color.parseColor("#444444") else defaultBg)
+                if (hasFocus) {
+                    val strokeColor = if (v == etEpgUrl) Color.parseColor("#00BCD4") else Color.parseColor("#FFC107")
+                    val focusedFill = if (v == etEpgUrl) Color.parseColor("#333333") else Color.parseColor("#444444")
+                    v.background = GradientDrawable().apply {
+                        setColor(focusedFill)
+                        setStroke(4, strokeColor)
+                        cornerRadius = 8f
+                    }
+                } else {
+                    v.setBackgroundColor(defaultBgColor)
+                }
             }
 
             focusableViews.forEach {
@@ -340,6 +382,7 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun createRadio(label: String): RadioButton {
         return RadioButton(this).apply {
+            id = View.generateViewId()
             text = label
             textSize = 18f
             setTextColor(Color.WHITE)

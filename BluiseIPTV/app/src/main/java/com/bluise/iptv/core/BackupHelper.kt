@@ -35,6 +35,12 @@ object BackupHelper {
                 masterJson.put("iptv_settings", prefsToJson(settingsPrefs))
             }
 
+            // 4. Save PER-CHANNEL AUDIO SYNC (File name: "iptv_audio_sync")
+            val syncPrefs = context.getSharedPreferences(PlayerEngine.PREFS_AUDIO_SYNC, Context.MODE_PRIVATE)
+            if (syncPrefs.all.isNotEmpty()) {
+                masterJson.put("iptv_audio_sync", prefsToJson(syncPrefs))
+            }
+
             // Write to File
             val outputStream = context.contentResolver.openOutputStream(uri)
             val writer = OutputStreamWriter(outputStream)
@@ -82,6 +88,12 @@ object BackupHelper {
             if (masterJson.has("iptv_settings")) {
                 val prefs = context.getSharedPreferences("iptv_settings", Context.MODE_PRIVATE)
                 jsonToPrefs(prefs, masterJson.getJSONObject("iptv_settings"))
+            }
+
+            // 4. Restore PER-CHANNEL AUDIO SYNC
+            if (masterJson.has("iptv_audio_sync")) {
+                val prefs = context.getSharedPreferences(PlayerEngine.PREFS_AUDIO_SYNC, Context.MODE_PRIVATE)
+                jsonToPrefs(prefs, masterJson.getJSONObject("iptv_audio_sync"))
             }
 
             Toast.makeText(context, "Restore Complete! Restarting...", Toast.LENGTH_LONG).show()

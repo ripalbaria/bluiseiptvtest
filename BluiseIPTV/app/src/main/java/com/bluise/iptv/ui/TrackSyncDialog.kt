@@ -19,6 +19,7 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import com.bluise.iptv.R
+import com.bluise.iptv.core.Channel
 import com.bluise.iptv.core.PlayerEngine
 
 @OptIn(UnstableApi::class)
@@ -27,6 +28,7 @@ object TrackSyncDialog {
     fun show(
         context: Context,
         player: ExoPlayer?,
+        channel: Channel?,
         isTvMode: Boolean,
         onManualVideoOverride: (Boolean) -> Unit
     ) {
@@ -114,7 +116,11 @@ object TrackSyncDialog {
 
         fun shiftSync(deltaMs: Long) {
             val updated = PlayerEngine.getAudioSyncOffsetMs() + deltaMs
-            PlayerEngine.setAudioSyncOffsetMs(updated)
+            if (channel != null) {
+                PlayerEngine.setChannelAudioSyncMs(context, channel, updated)
+            } else {
+                PlayerEngine.setAudioSyncOffsetMs(updated)
+            }
             updateSyncLabel()
         }
 
@@ -123,7 +129,11 @@ object TrackSyncDialog {
         btnPlus50.setOnClickListener { shiftSync(50L) }
         btnPlus200.setOnClickListener { shiftSync(200L) }
         btnSyncReset.setOnClickListener {
-            PlayerEngine.setAudioSyncOffsetMs(0L)
+            if (channel != null) {
+                PlayerEngine.setChannelAudioSyncMs(context, channel, 0L)
+            } else {
+                PlayerEngine.setAudioSyncOffsetMs(0L)
+            }
             updateSyncLabel()
         }
 

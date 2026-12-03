@@ -4,6 +4,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -77,5 +78,17 @@ class PlayerEngineConfigTest {
 
         PlayerEngine.setAudioSyncOffsetMs(0L)
         assertEquals(0L, PlayerEngine.getAudioSyncOffsetMs())
+    }
+
+    @Test
+    fun buildAudioSyncKey_matchesBothTvgIdAndChannelName() {
+        val ch1 = Channel(name = "Star Gold", url = "https://cdn.test/1.m3u8?token=aaa", tvgId = "stargold.in")
+        val ch1NewToken = Channel(name = "  star gold ", url = "https://cdn.test/1.m3u8?token=bbb", tvgId = "StarGold.in")
+        val chSameNameDifferentTvgId = Channel(name = "Star Gold", url = "https://cdn.test/2.m3u8", tvgId = "stargold.us")
+        val chDifferentNameSameTvgId = Channel(name = "Star Gold HD", url = "https://cdn.test/3.m3u8", tvgId = "stargold.in")
+
+        assertEquals(PlayerEngine.buildAudioSyncKey(ch1), PlayerEngine.buildAudioSyncKey(ch1NewToken))
+        assertNotEquals(PlayerEngine.buildAudioSyncKey(ch1), PlayerEngine.buildAudioSyncKey(chSameNameDifferentTvgId))
+        assertNotEquals(PlayerEngine.buildAudioSyncKey(ch1), PlayerEngine.buildAudioSyncKey(chDifferentNameSameTvgId))
     }
 }

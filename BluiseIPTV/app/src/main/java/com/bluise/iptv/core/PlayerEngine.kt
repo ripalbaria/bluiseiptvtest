@@ -80,6 +80,7 @@ class PlayerEngine {
         private const val STATIC_COOKIE_WINS = false
 
         const val PREFS_SETTINGS = "iptv_settings"
+        const val PREFS_AUDIO_SYNC = "iptv_audio_sync"
         const val KEY_DOH_MODE = "doh_mode"
         const val DOH_OFF = 0
         const val DOH_CLOUDFLARE = 1
@@ -346,6 +347,35 @@ class PlayerEngine {
 
         fun getAudioSyncOffsetMs(): Long = audioSyncOffsetMs
 
+        internal fun buildAudioSyncKey(channel: Channel): String {
+            val cleanTvgId = channel.tvgId?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            val cleanName = channel.name.trim().lowercase(Locale.ROOT)
+            return if (cleanTvgId.isNotEmpty() || cleanName.isNotEmpty()) {
+                "sync|$cleanTvgId|$cleanName"
+            } else {
+                "sync|url|${channel.url.substringBefore('?').trim()}"
+            }
+        }
+
+        fun getChannelAudioSyncMs(context: Context, channel: Channel): Long {
+            val prefs = context.applicationContext
+                .getSharedPreferences(PREFS_AUDIO_SYNC, Context.MODE_PRIVATE)
+            return prefs.getLong(buildAudioSyncKey(channel), 0L)
+                .coerceIn(-MAX_AUDIO_SYNC_MS, MAX_AUDIO_SYNC_MS)
+        }
+
+        fun setChannelAudioSyncMs(context: Context, channel: Channel, offsetMs: Long): Long {
+            val clamped = offsetMs.coerceIn(-MAX_AUDIO_SYNC_MS, MAX_AUDIO_SYNC_MS)
+            setAudioSyncOffsetMs(clamped)
+            val editor = context.applicationContext
+                .getSharedPreferences(PREFS_AUDIO_SYNC, Context.MODE_PRIVATE)
+                .edit()
+            val key = buildAudioSyncKey(channel)
+            if (clamped == 0L) editor.remove(key) else editor.putLong(key, clamped)
+            editor.apply()
+            return clamped
+        }
+
         // ---------------- Player ----------------
 
         fun createPlayer(context: Context): ExoPlayer {
@@ -420,7 +450,7 @@ class PlayerEngine {
             configureDohFromPrefs(context)
             activeProbeCall?.cancel()
             activeProbeCall = null
-            setAudioSyncOffsetMs(0L)
+            setAudioSyncOffsetMs(getChannelAudioSyncMs(context, channel))
             val currentGeneration = playbackGeneration.incrementAndGet()
 
             val streamUrl = channel.url.trim()

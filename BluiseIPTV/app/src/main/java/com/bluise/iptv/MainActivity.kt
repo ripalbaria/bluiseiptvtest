@@ -1,13 +1,18 @@
 package com.bluise.iptv
 
+import android.app.PendingIntent
 import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.Icon
 import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
@@ -40,7 +45,9 @@ import android.widget.ViewFlipper
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
+import androidx.annotation.RequiresApi
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -75,6 +82,16 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val TAG = "MainActivity"
+        private const val ACTION_PIP_PLAY_PAUSE = "com.bluise.iptv.ACTION_PIP_PLAY_PAUSE"
+        private const val REQUEST_PIP_PLAY_PAUSE = 101
+    }
+
+    private val pipReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == ACTION_PIP_PLAY_PAUSE) {
+                togglePlayPause()
+            }
+        }
     }
 
     var flipper: ViewFlipper? = null
@@ -269,6 +286,12 @@ class MainActivity : AppCompatActivity() {
             }
 
             EpgManager.fetchEpgInBackground(this)
+            ContextCompat.registerReceiver(
+                this,
+                pipReceiver,
+                IntentFilter(ACTION_PIP_PLAY_PAUSE),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
         } catch (t: Throwable) {
             Log.e(TAG, "Initialization failed", t)
             Toast.makeText(this, "Startup error: ${t.message}", Toast.LENGTH_LONG).show()
@@ -430,12 +453,39 @@ class MainActivity : AppCompatActivity() {
         if (p != null && (p.isPlaying || p.playWhenReady) && flipper?.displayedChild == 1) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 runCatching {
-                    val params = PictureInPictureParams.Builder()
-                        .setAspectRatio(Rational(16, 9))
-                        .build()
-                    enterPictureInPictureMode(params)
+                    enterPictureInPictureMode(buildPipParams())
                 }
             }
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.O)
+    private fun buildPipParams(): PictureInPictureParams {
+        val p = player
+        val isActive = p != null && (p.isPlaying || p.playWhenReady)
+        val iconRes = if (isActive) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
+        val label = if (isActive) "Pause" else "Play"
+        val pendingIntent = PendingIntent.getBroadcast(
+            this,
+            REQUEST_PIP_PLAY_PAUSE,
+            Intent(ACTION_PIP_PLAY_PAUSE).setPackage(packageName),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val action = RemoteAction(
+            Icon.createWithResource(this, iconRes),
+            label,
+            label,
+            pendingIntent
+        )
+        return PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(16, 9))
+            .setActions(listOf(action))
+            .build()
+    }
+
+    private fun updatePipParamsIfInPip() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode) {
+            runCatching { setPictureInPictureParams(buildPipParams()) }
         }
     }
 
@@ -903,24 +953,14 @@ class MainActivity : AppCompatActivity() {
     private fun setupPlayerButtons() {
         btnFullscreen?.setOnClickListener { toggleFullscreen(); showControls() }
         btnQuality?.setOnClickListener {
-            TrackSyncDialog.show(this, player, TvManager.isTvMode) { manual ->
+            TrackSyncDialog.show(this, player, currentPlayingChannel, TvManager.isTvMode) { manual ->
                 isManualTrackOverride = manual
             }
             showControls()
         }
 
         btnPlay?.setOnClickListener {
-            val p = player ?: return@setOnClickListener
-            if (p.isPlaying || p.playWhenReady) {
-                wasPausedByUser = true
-                p.pause()
-            } else {
-                wasPausedByUser = false
-                if (p.playbackState == Player.STATE_IDLE) {
-                    p.prepare()
-                }
-                p.play()
-            }
+            togglePlayPause()
             showControls()
         }
 
@@ -1253,10 +1293,27 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun togglePlayPause() {
+        val p = player ?: return
+        if (p.isPlaying || p.playWhenReady) {
+            wasPausedByUser = true
+            p.pause()
+        } else {
+            wasPausedByUser = false
+            if (p.playbackState == Player.STATE_IDLE) {
+                p.prepare()
+            }
+            p.play()
+        }
+        updatePlayButtonIcon()
+        updatePipParamsIfInPip()
+    }
+
     private fun updatePlayButtonIcon() {
         val p = player
         val active = p != null && (p.isPlaying || (p.playWhenReady && p.playbackState == Player.STATE_BUFFERING))
         btnPlay?.text = if (active) "||" else "▶"
+        updatePipParamsIfInPip()
     }
 
     private fun resolveBitrateFromTracks(
@@ -1395,6 +1452,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        runCatching { unregisterReceiver(pipReceiver) }
         EpgManager.onEpgLoaded = null
         releasePlayer()
         playlistController.shutdown()
