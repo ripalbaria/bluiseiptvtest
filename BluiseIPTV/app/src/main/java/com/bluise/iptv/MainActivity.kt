@@ -1293,13 +1293,15 @@ class MainActivity : AppCompatActivity() {
                         }
 
                         if (targetGroupIndex != -1 && targetTrackIndex != -1) {
-                            val targetGroup = tracks.groups[targetGroupIndex].mediaTrackGroup
+                            val groupWrapper = tracks.groups[targetGroupIndex]
+                            val targetGroup = groupWrapper.mediaTrackGroup
                             val currentParams = player!!.trackSelectionParameters
                             val overrideConfig = currentParams.overrides[targetGroup]
+                            val isAlreadySelected = groupWrapper.isTrackSelected(targetTrackIndex)
                             val isAlreadyLocked = overrideConfig != null &&
                                 overrideConfig.trackIndices.contains(targetTrackIndex)
 
-                            if (!isAlreadyLocked) {
+                            if (!isAlreadySelected && !isAlreadyLocked) {
                                 val builder = currentParams.buildUpon()
                                 builder.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
                                 builder.setOverrideForType(TrackSelectionOverride(targetGroup, targetTrackIndex))
@@ -1310,16 +1312,16 @@ class MainActivity : AppCompatActivity() {
                 })
             }
 
-            PlayerEngine.playChannel(this, player!!, channel)
-
             val channelPrefs = getSharedPreferences(PlayerEngine.PREFS_SETTINGS, Context.MODE_PRIVATE)
             val videoMode = channelPrefs.getInt("video_mode", 0)
 
-            val builder = player!!.trackSelectionParameters.buildUpon()
-            builder.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-            builder.setPreferredAudioLanguages("hi", "en")
-            builder.setForceHighestSupportedBitrate(videoMode == 2)
-            player!!.trackSelectionParameters = builder.build()
+            val trackBuilder = player!!.trackSelectionParameters.buildUpon()
+            trackBuilder.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+            trackBuilder.setPreferredAudioLanguages("hi", "en")
+            trackBuilder.setForceHighestSupportedBitrate(videoMode == 2)
+            player!!.trackSelectionParameters = trackBuilder.build()
+
+            PlayerEngine.playChannel(this, player!!, channel)
 
             showControls()
             showChannelNameOverlay(channel.name)

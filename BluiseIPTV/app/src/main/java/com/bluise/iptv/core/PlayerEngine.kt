@@ -88,9 +88,34 @@ class PlayerEngine {
         const val DOH_ADGUARD = 3
 
         private const val MAX_AUDIO_SYNC_MS = 2000L
+        private const val MIME_DIRECT_UNKNOWN = "__DIRECT__"
+        private const val MAX_PROBED_CACHE_SIZE = 500
 
         private val mainHandler = Handler(Looper.getMainLooper())
         private val playbackGeneration = AtomicInteger(0)
+
+        private val probedMimeCache =
+            object : LinkedHashMap<String, String>(256, 0.75f, true) {
+                override fun removeEldestEntry(
+                    eldest: MutableMap.MutableEntry<String, String>?
+                ): Boolean = size > MAX_PROBED_CACHE_SIZE
+            }
+
+        internal fun getCachedProbeMime(url: String): String? =
+            synchronized(probedMimeCache) { probedMimeCache[url] }
+
+        internal fun putCachedProbeMime(url: String, mimeType: String?) {
+            synchronized(probedMimeCache) {
+                probedMimeCache[url] = mimeType ?: MIME_DIRECT_UNKNOWN
+            }
+        }
+
+        internal fun clearProbeCache() {
+            synchronized(probedMimeCache) { probedMimeCache.clear() }
+        }
+
+        internal fun resolveCachedMimeType(cachedValue: String): String? =
+            if (cachedValue == MIME_DIRECT_UNKNOWN) null else cachedValue
 
         @Volatile
         private var activeProbeCall: Call? = null
@@ -407,7 +432,7 @@ class PlayerEngine {
 
             val loadControl = DefaultLoadControl.Builder()
                 .setAllocator(DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE))
-                .setBufferDurationsMs(15_000, 45_000, 1_500, 3_000)
+                .setBufferDurationsMs(15_000, 45_000, 500, 3_000)
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build()
 
@@ -479,7 +504,14 @@ class PlayerEngine {
                 val isLive = inferIsLiveStream(streamUrl, knownMimeType, null)
                 startPlayback(context, player, channel, headers, userAgent, streamUrl, knownMimeType, isLive, jar, generation)
             } else {
-                probeAndPlay(context, player, channel, headers, userAgent, streamUrl, jar, generation)
+                val cachedMime = getCachedProbeMime(streamUrl)
+                if (cachedMime != null) {
+                    val resolvedMime = resolveCachedMimeType(cachedMime)
+                    val isLive = inferIsLiveStream(streamUrl, resolvedMime, null)
+                    startPlayback(context, player, channel, headers, userAgent, streamUrl, resolvedMime, isLive, jar, generation)
+                } else {
+                    probeAndPlay(context, player, channel, headers, userAgent, streamUrl, jar, generation)
+                }
             }
         }
 
@@ -517,6 +549,9 @@ class PlayerEngine {
                         if (generation != playbackGeneration.get()) return
 
                         val probeResult = detectUrlAndMimeFromResponse(url, res)
+                        if (res.isSuccessful && probeResult.cacheable) {
+                            putCachedProbeMime(url, probeResult.mimeType)
+                        }
 
                         mainHandler.post {
                             if (generation == playbackGeneration.get()) {
@@ -542,42 +577,44 @@ class PlayerEngine {
         internal data class ProbeResult(
             val url: String,
             val mimeType: String?,
-            val isLive: Boolean
+            val isLive: Boolean,
+            val cacheable: Boolean
         )
 
         private fun detectUrlAndMimeFromResponse(originalUrl: String, response: Response): ProbeResult {
             val finalUrl = response.request.url.toString()
             val contentType = response.header("Content-Type", "")?.lowercase().orEmpty()
-            val peekedText = runCatching {
-                response.peekBody(4096).string().trim()
-            }.getOrDefault("")
 
             when {
                 contentType.contains("application/dash+xml") ->
-                    return ProbeResult(finalUrl, MimeTypes.APPLICATION_MPD, inferIsLiveStream(finalUrl, MimeTypes.APPLICATION_MPD, peekedText))
+                    return ProbeResult(finalUrl, MimeTypes.APPLICATION_MPD, inferIsLiveStream(finalUrl, MimeTypes.APPLICATION_MPD, null), cacheable = true)
                 contentType.contains("mpegurl") || contentType.contains("m3u8") ->
-                    return ProbeResult(finalUrl, MimeTypes.APPLICATION_M3U8, inferIsLiveStream(finalUrl, MimeTypes.APPLICATION_M3U8, peekedText))
+                    return ProbeResult(finalUrl, MimeTypes.APPLICATION_M3U8, inferIsLiveStream(finalUrl, MimeTypes.APPLICATION_M3U8, null), cacheable = true)
                 contentType.contains("video/") || contentType.contains("audio/") ||
                     contentType.contains("application/octet-stream") ->
-                    return ProbeResult(finalUrl, null, inferIsLiveStream(finalUrl, null, null))
+                    return ProbeResult(finalUrl, null, inferIsLiveStream(finalUrl, null, null), cacheable = true)
             }
 
             inferMimeType(finalUrl)?.let { mime ->
-                return ProbeResult(finalUrl, mime, inferIsLiveStream(finalUrl, mime, peekedText))
+                return ProbeResult(finalUrl, mime, inferIsLiveStream(finalUrl, mime, null), cacheable = true)
             }
+
+            val peekedText = runCatching {
+                response.peekBody(1024).string().trim()
+            }.getOrDefault("")
 
             return when {
                 peekedText.startsWith("#EXTM3U") ->
-                    ProbeResult(finalUrl, MimeTypes.APPLICATION_M3U8, inferIsLiveStream(finalUrl, MimeTypes.APPLICATION_M3U8, peekedText))
+                    ProbeResult(finalUrl, MimeTypes.APPLICATION_M3U8, inferIsLiveStream(finalUrl, MimeTypes.APPLICATION_M3U8, peekedText), cacheable = true)
                 peekedText.contains("<MPD") ->
-                    ProbeResult(finalUrl, MimeTypes.APPLICATION_MPD, inferIsLiveStream(finalUrl, MimeTypes.APPLICATION_MPD, peekedText))
+                    ProbeResult(finalUrl, MimeTypes.APPLICATION_MPD, inferIsLiveStream(finalUrl, MimeTypes.APPLICATION_MPD, peekedText), cacheable = true)
                 peekedText.startsWith("http://", ignoreCase = true) ||
                     peekedText.startsWith("https://", ignoreCase = true) -> {
                     val targetUrl = peekedText.lineSequence().first().trim()
                     val mime = inferMimeType(targetUrl)
-                    ProbeResult(targetUrl, mime, inferIsLiveStream(targetUrl, mime, null))
+                    ProbeResult(targetUrl, mime, inferIsLiveStream(targetUrl, mime, null), cacheable = false)
                 }
-                else -> ProbeResult(finalUrl, null, inferIsLiveStream(finalUrl, null, peekedText))
+                else -> ProbeResult(finalUrl, null, inferIsLiveStream(finalUrl, null, peekedText), cacheable = false)
             }
         }
 

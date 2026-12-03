@@ -91,4 +91,23 @@ class PlayerEngineConfigTest {
         assertNotEquals(PlayerEngine.buildAudioSyncKey(ch1), PlayerEngine.buildAudioSyncKey(chSameNameDifferentTvgId))
         assertNotEquals(PlayerEngine.buildAudioSyncKey(ch1), PlayerEngine.buildAudioSyncKey(chDifferentNameSameTvgId))
     }
+
+    @Test
+    fun probeMimeCache_storesAndResolvesMimeAndDirectSentinel() {
+        PlayerEngine.clearProbeCache()
+        val hlsUrl = "https://stream.example.com/play?id=1"
+        val tsUrl = "https://stream.example.com/play?id=2"
+
+        PlayerEngine.putCachedProbeMime(hlsUrl, MimeTypes.APPLICATION_M3U8)
+        PlayerEngine.putCachedProbeMime(tsUrl, null)
+
+        val cachedHls = PlayerEngine.getCachedProbeMime(hlsUrl)
+        val cachedTs = PlayerEngine.getCachedProbeMime(tsUrl)
+        assertNotNull(cachedHls)
+        assertNotNull(cachedTs)
+        assertEquals(MimeTypes.APPLICATION_M3U8, PlayerEngine.resolveCachedMimeType(cachedHls!!))
+        assertNull(PlayerEngine.resolveCachedMimeType(cachedTs!!))
+
+        PlayerEngine.clearProbeCache()
+    }
 }
