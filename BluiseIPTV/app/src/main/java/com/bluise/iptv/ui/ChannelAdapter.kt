@@ -2,6 +2,7 @@ package com.bluise.iptv.ui
 
 import android.graphics.Color
 import android.graphics.Typeface
+import android.text.TextUtils
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -167,36 +168,44 @@ class ChannelAdapter(
                 (programs[0].endMs == 0L || nowMs < programs[0].endMs)
             val isNext = (!firstIsLive && position == 0) || (firstIsLive && position == 1)
 
+            holder.isLiveItem = isLive
             holder.tvTitle.text = prog.title
             holder.tvTitle.setTextColor(
                 Color.parseColor(if (isLive) "#FFFFFF" else "#CCCCCC")
             )
             holder.tvTitle.setTypeface(null, if (isLive) Typeface.BOLD else Typeface.NORMAL)
 
+            if (isLive) {
+                holder.tvTitle.ellipsize = TextUtils.TruncateAt.MARQUEE
+                holder.tvTitle.isSelected = true
+            } else {
+                holder.tvTitle.ellipsize = TextUtils.TruncateAt.END
+                holder.tvTitle.isSelected = false
+            }
+
             val sTime = timeFormat.format(Date(prog.startMs))
             val eTime = if (prog.endMs > 0L) timeFormat.format(Date(prog.endMs)) else ""
             holder.tvTime.text = if (eTime.isNotEmpty()) "$sTime - $eTime" else sTime
             holder.tvTime.setTextColor(
-                Color.parseColor(if (isLive) "#CFD8DC" else "#888888")
+                Color.parseColor(if (isLive) "#AAAAAA" else "#888888")
             )
+
+            holder.itemView.setBackgroundResource(R.drawable.bg_epg_card_upcoming)
 
             when {
                 isLive -> {
-                    holder.itemView.setBackgroundResource(R.drawable.bg_epg_card_live)
                     holder.tvBadge.text = "LIVE"
-                    holder.tvBadge.setTextColor(Color.parseColor("#00E5FF"))
-                    holder.tvBadge.setBackgroundResource(R.drawable.bg_epg_badge_live)
+                    holder.tvBadge.setTextColor(Color.parseColor("#FFC107"))
+                    holder.tvBadge.setBackgroundResource(R.drawable.bg_epg_badge_next)
                     holder.tvBadge.visibility = View.VISIBLE
                 }
                 isNext -> {
-                    holder.itemView.setBackgroundResource(R.drawable.bg_epg_card_upcoming)
                     holder.tvBadge.text = "NEXT"
                     holder.tvBadge.setTextColor(Color.parseColor("#FFC107"))
                     holder.tvBadge.setBackgroundResource(R.drawable.bg_epg_badge_next)
                     holder.tvBadge.visibility = View.VISIBLE
                 }
                 else -> {
-                    holder.itemView.setBackgroundResource(R.drawable.bg_epg_card_upcoming)
                     holder.tvBadge.visibility = View.GONE
                 }
             }
@@ -219,7 +228,16 @@ class ChannelAdapter(
             }
         }
 
+        override fun onViewAttachedToWindow(holder: EpgViewHolder) {
+            super.onViewAttachedToWindow(holder)
+            if (holder.isLiveItem) {
+                holder.tvTitle.isSelected = false
+                holder.tvTitle.isSelected = true
+            }
+        }
+
         class EpgViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
+            var isLiveItem: Boolean = false
             val tvBadge: TextView = itemView.findViewById(R.id.tvEpgBadge)
             val tvTitle: TextView = itemView.findViewById(R.id.tvEpgItemTitle)
             val tvTime: TextView = itemView.findViewById(R.id.tvEpgItemTime)
