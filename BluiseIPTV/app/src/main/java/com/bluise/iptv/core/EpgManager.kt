@@ -39,10 +39,13 @@ object EpgManager {
 
     private val epgData = HashMap<String, ArrayList<EpgProgram>>()
 
-    // Fast dictionary: cleaned channel name -> EPG channel id
+    // Fast dictionary: cleaned display-name -> EPG channel id
     private val searchIndex = HashMap<String, String>()
 
-    // cleaned name -> resolved channel id (null = no match). Avoids repeated partial-match loops.
+    // Cleaned XMLTV channel id -> canonical EPG channel id (for tvg-id fallback)
+    private val idLookupIndex = HashMap<String, String>()
+
+    // cleaned name -> resolved channel id (null = no match). Avoids repeated failed lookups.
     private val resolveCache = HashMap<String, String?>()
 
     // Background thread builds off-thread maps; swaps and reads are guarded by this lock.
@@ -63,13 +66,13 @@ object EpgManager {
     private const val KEY_CONTENT_LENGTH = "epg_content_length"
     private const val KEY_CACHED_URL = "epg_cached_url"
     private const val KEY_SCHEMA_VERSION = "epg_cache_schema_ver"
-    private const val CACHE_SCHEMA_VERSION = 2
+    private const val CACHE_SCHEMA_VERSION = 3
 
     private const val KEEP_PAST_MS = 7 * 24 * 60 * 60 * 1000L
     private const val KEEP_FUTURE_MS = 48 * 60 * 60 * 1000L
 
-    private const val CACHE_FILE = "epg_cache_v2.bin"
-    private const val CACHE_MAGIC = 0x45504732 // "EPG2"
+    private const val CACHE_FILE = "epg_cache_v3.bin"
+    private const val CACHE_MAGIC = 0x45504733 // "EPG3"
     private const val MAX_COUNT = 5_000_000
 
     @Volatile
@@ -112,6 +115,7 @@ object EpgManager {
         synchronized(lock) {
             epgData.clear()
             searchIndex.clear()
+            idLookupIndex.clear()
             resolveCache.clear()
         }
         isEpgLoaded = false
@@ -120,6 +124,7 @@ object EpgManager {
         loadedUrl = ""
 
         runCatching { File(appCtx.cacheDir, CACHE_FILE).delete() }
+        runCatching { File(appCtx.cacheDir, "epg_cache_v2.bin").delete() }
         runCatching { File(appCtx.cacheDir, "epg_cache_v1.bin").delete() }
         appCtx.getSharedPreferences(META_PREFS, Context.MODE_PRIVATE)
             .edit()
@@ -258,6 +263,7 @@ object EpgManager {
                         epgData.putAll(targetEpg)
                         searchIndex.clear()
                         searchIndex.putAll(targetIndex)
+                        rebuildIdLookupIndexLocked()
                         resolveCache.clear()
                         lastEpgLoadTime = loadedAt
                         loadedUrl = epgUrl
@@ -330,6 +336,7 @@ object EpgManager {
                     epgData.putAll(epg)
                     searchIndex.clear()
                     searchIndex.putAll(idx)
+                    rebuildIdLookupIndexLocked()
                     resolveCache.clear()
                     lastEpgLoadTime = savedAt
                     loadedUrl = expectedUrl
@@ -477,13 +484,6 @@ object EpgManager {
                     if (tagName.equals("channel", ignoreCase = true)) {
                         insideChannel = true
                         currentChannelId = parser.getAttributeValue(null, "id") ?: ""
-
-                        if (currentChannelId.isNotEmpty()) {
-                            val key = cleanName(currentChannelId)
-                            if (key.isNotEmpty()) {
-                                targetIndex[key] = currentChannelId
-                            }
-                        }
                     } else if (insideChannel && tagName.equals("display-name", ignoreCase = true)) {
                         val dName = parser.nextText()
                         if (currentChannelId.isNotEmpty() && dName.isNotEmpty()) {
@@ -539,41 +539,42 @@ object EpgManager {
             }
             searchIndex.clear()
             searchIndex.putAll(index)
+            rebuildIdLookupIndexLocked()
             resolveCache.clear()
             isEpgLoaded = true
         }
     }
 
     // Must be called inside synchronized(lock)
+    private fun rebuildIdLookupIndexLocked() {
+        idLookupIndex.clear()
+        for (id in epgData.keys) {
+            val cleanId = cleanName(id)
+            if (cleanId.isNotEmpty() && !idLookupIndex.containsKey(cleanId)) {
+                idLookupIndex[cleanId] = id
+            }
+        }
+    }
+
+    // Must be called inside synchronized(lock)
     private fun resolveChannelIdLocked(tvgId: String?, channelName: String): String? {
-        if (!tvgId.isNullOrEmpty()) {
-            if (epgData.containsKey(tvgId)) return tvgId
-            val cleanTvg = cleanName(tvgId)
-            searchIndex[cleanTvg]?.let { if (epgData.containsKey(it)) return it }
+        val trimmedTvgId = tvgId?.trim()
+        if (!trimmedTvgId.isNullOrEmpty()) {
+            if (epgData.containsKey(trimmedTvgId)) return trimmedTvgId
+            val cleanTvg = cleanName(trimmedTvgId)
+            if (cleanTvg.isNotEmpty()) {
+                idLookupIndex[cleanTvg]?.let { if (epgData.containsKey(it)) return it }
+                searchIndex[cleanTvg]?.let { if (epgData.containsKey(it)) return it }
+            }
         }
 
         val clean = cleanName(channelName)
         if (clean.isEmpty()) return null
         if (resolveCache.containsKey(clean)) return resolveCache[clean]
 
-        var id = searchIndex[clean]
-
-        if (id == null) {
-            var possibleId: String? = null
-            for ((key, value) in searchIndex) {
-                if (key.contains(clean) || clean.contains(key)) {
-                    possibleId = value
-                    if (!clean.endsWith("hd") && key.endsWith("hd")) {
-                        continue
-                    }
-                    break
-                }
-            }
-            id = possibleId
-        }
-
-        if (id != null || isEpgLoaded) resolveCache[clean] = id
-        return id
+        val resolved = searchIndex[clean]?.takeIf { epgData.containsKey(it) }
+        if (resolved != null || isEpgLoaded) resolveCache[clean] = resolved
+        return resolved
     }
 
     internal fun findLiveProgramIndex(programs: List<EpgProgram>, nowMs: Long): Int {

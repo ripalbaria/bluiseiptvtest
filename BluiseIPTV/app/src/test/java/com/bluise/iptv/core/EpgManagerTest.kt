@@ -158,4 +158,84 @@ class EpgManagerTest {
         pool.shutdown()
         assertTrue(!failed)
     }
+
+    @Test
+    fun resolveChannel_isStrictAndRejectsMovieTitlesAndPartialSubstrings() {
+        val nowMs = EpgManager.parseTime("20261203181500 +0530")
+        val xml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <tv>
+              <channel id="641">
+                <display-name>Asmita News</display-name>
+              </channel>
+              <channel id="815">
+                <display-name>Ben 10</display-name>
+              </channel>
+              <channel id="164">
+                <display-name>TravelXP HD</display-name>
+              </channel>
+              <channel id="Sony.HD">
+                <display-name>Sony SAB HD</display-name>
+              </channel>
+              <programme start="20261203180000 +0530" stop="20261203190000 +0530" channel="641">
+                <title>Asmita News</title>
+              </programme>
+              <programme start="20261203180000 +0530" stop="20261203190000 +0530" channel="815">
+                <title>Ben 10</title>
+              </programme>
+              <programme start="20261203180000 +0530" stop="20261203190000 +0530" channel="164">
+                <title>Best From the Rest</title>
+              </programme>
+              <programme start="20261203180000 +0530" stop="20261203190000 +0530" channel="Sony.HD">
+                <title>Taarak Mehta</title>
+              </programme>
+            </tv>
+        """.trimIndent()
+
+        val epg = HashMap<String, ArrayList<EpgProgram>>()
+        val index = HashMap<String, String>()
+        EpgManager.parseXmltvStream(
+            ByteArrayInputStream(xml.toByteArray(Charsets.UTF_8)),
+            nowMs = nowMs,
+            targetEpg = epg,
+            targetIndex = index,
+            customParser = KXmlParser()
+        )
+        EpgManager.setDataForTesting(epg, index)
+
+        // Exact & normalized tvg-id matches succeed even if channel display name differs
+        assertEquals("Best From the Rest", EpgManager.getCurrentProgram("164", "Travelxp HD", nowMs)?.title)
+        assertEquals("Best From the Rest", EpgManager.getCurrentProgram(" 164 ", "Mismatched Name", nowMs)?.title)
+        assertEquals("Taarak Mehta", EpgManager.getCurrentProgram("sonyhd", "Other", nowMs)?.title)
+
+        // Strict cleaned display-name match works without tvg-id
+        assertEquals("Best From the Rest", EpgManager.getCurrentProgram(null, "Travelxp HD", nowMs)?.title)
+        assertEquals("Asmita News", EpgManager.getCurrentProgram("", "asmita news", nowMs)?.title)
+
+        // Movie titles and partial substrings must never fuzzy-match channels or channel IDs
+        val nonMatchingTitles = listOf(
+            "Dalimb (2026) DS4K WEB-DL [Hindi]",
+            "1917 (2019) BluRay [Hindi (Studio)]",
+            "Oh My Ghost (2022) UNCUT DS4K",
+            "My Crazy Feminist Girlfriend (2026)",
+            "7 Dogs (2026) WEB-DL [Hindi (Line)]",
+            "Asmita",
+            "Travelxp",
+            "Sony",
+            "641",
+            "164"
+        )
+        for (movieOrPartial in nonMatchingTitles) {
+            assertNull("Expected no match for '$movieOrPartial'", EpgManager.getCurrentProgram(null, movieOrPartial, nowMs))
+            val timeline = EpgManager.getTimelineWithCatchup(
+                tvgId = null,
+                channelName = movieOrPartial,
+                catchupDays = 7,
+                maxUpcoming = 3,
+                nowMs = nowMs
+            )
+            assertTrue("Expected empty timeline for '$movieOrPartial'", timeline.programs.isEmpty())
+            assertEquals(0, timeline.pastCount)
+        }
+    }
 }
