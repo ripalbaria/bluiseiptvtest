@@ -70,7 +70,8 @@ class PlayerEngine {
         private const val DEFAULT_USER_AGENT =
             "ExoPlayerLib/1.11.1 (Linux; Android) AndroidXMedia3/1.11.1"
 
-        private const val PROBE_TIMEOUT_SEC = 5L
+        private const val PROBE_TIMEOUT_SEC = 12L
+        private const val PROBE_CACHE_TTL_MS = 3 * 60 * 1000L
 
         /**
          * Cookie conflict rule (same cookie name M3U me bhi ho aur server ne bhi bheji ho):
@@ -94,20 +95,59 @@ class PlayerEngine {
         private val mainHandler = Handler(Looper.getMainLooper())
         private val playbackGeneration = AtomicInteger(0)
 
+        internal data class ProbeCacheEntry(
+            val finalUrl: String,
+            val mimeType: String?,
+            val isLive: Boolean,
+            val cachedAtMs: Long
+        )
+
         private val probedMimeCache =
-            object : LinkedHashMap<String, String>(256, 0.75f, true) {
+            object : LinkedHashMap<String, ProbeCacheEntry>(256, 0.75f, true) {
                 override fun removeEldestEntry(
-                    eldest: MutableMap.MutableEntry<String, String>?
+                    eldest: MutableMap.MutableEntry<String, ProbeCacheEntry>?
                 ): Boolean = size > MAX_PROBED_CACHE_SIZE
             }
 
+        internal fun getCachedProbeResult(
+            url: String,
+            nowMs: Long = System.currentTimeMillis()
+        ): ProbeCacheEntry? = synchronized(probedMimeCache) {
+            val entry = probedMimeCache[url] ?: return@synchronized null
+            if (nowMs - entry.cachedAtMs > PROBE_CACHE_TTL_MS) {
+                probedMimeCache.remove(url)
+                return@synchronized null
+            }
+            entry
+        }
+
+        internal fun putCachedProbeResult(
+            originalUrl: String,
+            finalUrl: String,
+            mimeType: String?,
+            isLive: Boolean,
+            nowMs: Long = System.currentTimeMillis()
+        ) {
+            synchronized(probedMimeCache) {
+                probedMimeCache[originalUrl] = ProbeCacheEntry(
+                    finalUrl = finalUrl,
+                    mimeType = mimeType,
+                    isLive = isLive,
+                    cachedAtMs = nowMs
+                )
+            }
+        }
+
         internal fun getCachedProbeMime(url: String): String? =
-            synchronized(probedMimeCache) { probedMimeCache[url] }
+            getCachedProbeResult(url)?.let { it.mimeType ?: MIME_DIRECT_UNKNOWN }
 
         internal fun putCachedProbeMime(url: String, mimeType: String?) {
-            synchronized(probedMimeCache) {
-                probedMimeCache[url] = mimeType ?: MIME_DIRECT_UNKNOWN
-            }
+            putCachedProbeResult(
+                originalUrl = url,
+                finalUrl = url,
+                mimeType = mimeType,
+                isLive = inferIsLiveStream(url, mimeType, null)
+            )
         }
 
         internal fun clearProbeCache() {
@@ -259,7 +299,7 @@ class PlayerEngine {
             .dispatcher(dispatcher)
             .connectionPool(ConnectionPool(15, 5, TimeUnit.MINUTES))
             .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(10, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(true)
@@ -487,6 +527,8 @@ class PlayerEngine {
             configureDohFromPrefs(context)
             activeProbeCall?.cancel()
             activeProbeCall = null
+            player.stop()
+            player.clearMediaItems()
             setAudioSyncOffsetMs(getChannelAudioSyncMs(context, syncChannel))
             val currentGeneration = playbackGeneration.incrementAndGet()
 
@@ -548,13 +590,33 @@ class PlayerEngine {
                 val isLive = if (forceStaticVod) false else inferIsLiveStream(streamUrl, knownMimeType, null)
                 startPlayback(context, player, channel, headers, userAgent, streamUrl, knownMimeType, isLive, jar, generation)
             } else {
-                val cachedMime = if (forceStaticVod) null else getCachedProbeMime(streamUrl)
-                if (cachedMime != null) {
-                    val resolvedMime = resolveCachedMimeType(cachedMime)
-                    val isLive = inferIsLiveStream(streamUrl, resolvedMime, null)
-                    startPlayback(context, player, channel, headers, userAgent, streamUrl, resolvedMime, isLive, jar, generation)
+                val cachedProbe = if (forceStaticVod) null else getCachedProbeResult(streamUrl)
+                if (cachedProbe != null) {
+                    startPlayback(
+                        context = context,
+                        player = player,
+                        channel = channel,
+                        headers = headers,
+                        userAgent = userAgent,
+                        streamUrl = cachedProbe.finalUrl,
+                        forcedMimeType = cachedProbe.mimeType,
+                        isLiveStream = cachedProbe.isLive,
+                        jar = jar,
+                        generation = generation
+                    )
                 } else {
-                    probeAndPlay(context, player, channel, headers, userAgent, streamUrl, forceStaticVod, jar, generation)
+                    probeAndPlay(
+                        context = context,
+                        player = player,
+                        channel = channel,
+                        headers = headers,
+                        userAgent = userAgent,
+                        url = streamUrl,
+                        forceStaticVod = forceStaticVod,
+                        jar = jar,
+                        generation = generation,
+                        useRangeProbe = !headers.keys.any { it.equals("Range", ignoreCase = true) }
+                    )
                 }
             }
         }
@@ -568,10 +630,15 @@ class PlayerEngine {
             url: String,
             forceStaticVod: Boolean,
             jar: ChannelCookieJar,
-            generation: Int
+            generation: Int,
+            useRangeProbe: Boolean
         ) {
             val requestBuilder = Request.Builder().url(url)
             headers.forEach { (key, value) -> requestBuilder.header(key, value) }
+            if (useRangeProbe) {
+                requestBuilder.header("Range", "bytes=0-2047")
+            }
+            requestBuilder.header("Accept-Encoding", "identity")
 
             // Probe me bhi redirect par headers jaane chahiye + chhota timeout taaki zap slow na ho
             val call = buildChannelClient(headers, jar, PROBE_TIMEOUT_SEC).newCall(requestBuilder.build())
@@ -593,11 +660,32 @@ class PlayerEngine {
                     response.use { res ->
                         if (generation != playbackGeneration.get()) return
 
-                        val probeResult = detectUrlAndMimeFromResponse(url, res)
-                        if (!forceStaticVod && res.isSuccessful && probeResult.cacheable) {
-                            putCachedProbeMime(url, probeResult.mimeType)
+                        if (useRangeProbe && (res.code == 416 || res.code == 400 || res.code == 405 || res.code == 501)) {
+                            probeAndPlay(
+                                context = context,
+                                player = player,
+                                channel = channel,
+                                headers = headers,
+                                userAgent = userAgent,
+                                url = url,
+                                forceStaticVod = forceStaticVod,
+                                jar = jar,
+                                generation = generation,
+                                useRangeProbe = false
+                            )
+                            return
                         }
+
+                        val probeResult = detectUrlAndMimeFromResponse(url, res)
                         val resolvedIsLive = if (forceStaticVod) false else probeResult.isLive
+                        if (!forceStaticVod && res.isSuccessful && probeResult.cacheable) {
+                            putCachedProbeResult(
+                                originalUrl = url,
+                                finalUrl = probeResult.url,
+                                mimeType = probeResult.mimeType,
+                                isLive = resolvedIsLive
+                            )
+                        }
 
                         mainHandler.post {
                             if (generation == playbackGeneration.get()) {
@@ -629,7 +717,11 @@ class PlayerEngine {
 
         private fun detectUrlAndMimeFromResponse(originalUrl: String, response: Response): ProbeResult {
             val finalUrl = response.request.url.toString()
-            val contentType = response.header("Content-Type", "")?.lowercase().orEmpty()
+            val contentType = response.header("Content-Type", "")?.lowercase(Locale.ROOT).orEmpty()
+            val contentDisposition = response.header("Content-Disposition", "").orEmpty()
+            val contentLength = response.header("Content-Length")?.trim()?.toLongOrNull() ?: -1L
+            val contentRange = response.header("Content-Range", "").orEmpty()
+            val acceptRanges = response.header("Accept-Ranges", "").orEmpty()
 
             when {
                 contentType.contains("application/dash+xml") ->
@@ -637,8 +729,17 @@ class PlayerEngine {
                 contentType.contains("mpegurl") || contentType.contains("m3u8") ->
                     return ProbeResult(finalUrl, MimeTypes.APPLICATION_M3U8, inferIsLiveStream(finalUrl, MimeTypes.APPLICATION_M3U8, null), cacheable = true)
                 contentType.contains("video/") || contentType.contains("audio/") ||
-                    contentType.contains("application/octet-stream") ->
-                    return ProbeResult(finalUrl, null, inferIsLiveStream(finalUrl, null, null), cacheable = true)
+                    contentType.contains("application/octet-stream") -> {
+                    val isLive = inferIsLiveFromHttpHeaders(
+                        finalUrl = finalUrl,
+                        contentType = contentType,
+                        contentDisposition = contentDisposition,
+                        contentLength = contentLength,
+                        contentRange = contentRange,
+                        acceptRanges = acceptRanges
+                    )
+                    return ProbeResult(finalUrl, null, isLive, cacheable = true)
+                }
             }
 
             inferMimeType(finalUrl)?.let { mime ->
@@ -722,8 +823,8 @@ class PlayerEngine {
             val mediaItemBuilder = buildMediaItemBuilder(streamUrl, forcedMimeType, isLiveStream)
 
             player.setMediaSource(mediaSourceFactory.createMediaSource(mediaItemBuilder.build()))
-            player.prepare()
             player.playWhenReady = true
+            player.prepare()
         }
 
         internal fun buildMediaItemBuilder(
@@ -747,15 +848,80 @@ class PlayerEngine {
             return builder
         }
 
+        private val VOD_CONTAINER_EXTENSIONS = listOf(
+            ".mp4", ".mkv", ".avi", ".mov", ".webm", ".m4v", ".flv", ".3gp", ".mp3", ".aac", ".m4a"
+        )
+
+        private val VOD_CONTAINER_MIME_TYPES = listOf(
+            "video/x-matroska",
+            "video/matroska",
+            "video/mp4",
+            "application/mp4",
+            "video/webm",
+            "video/quicktime",
+            "video/x-msvideo",
+            "video/x-flv",
+            "video/x-ms-wmv",
+            "video/3gpp",
+            "video/ogg",
+            "audio/mpeg",
+            "audio/mp4",
+            "audio/aac"
+        )
+
+        internal fun inferIsLiveFromHttpHeaders(
+            finalUrl: String,
+            contentType: String?,
+            contentDisposition: String?,
+            contentLength: Long,
+            contentRange: String?,
+            acceptRanges: String?
+        ): Boolean {
+            if (!inferIsLiveStream(finalUrl, null, null)) return false
+
+            val lowerDisposition = contentDisposition?.lowercase(Locale.ROOT).orEmpty()
+            if (VOD_CONTAINER_EXTENSIONS.any { ext ->
+                    lowerDisposition.contains("$ext\"") ||
+                        lowerDisposition.contains("$ext'") ||
+                        lowerDisposition.endsWith(ext)
+                }
+            ) {
+                return false
+            }
+
+            val lowerType = contentType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            if (VOD_CONTAINER_MIME_TYPES.any { lowerType == it }) {
+                return false
+            }
+
+            val hasContentRange = !contentRange.isNullOrBlank()
+            val rangeTotalBytes = contentRange
+                ?.substringAfter('/', "")
+                ?.trim()
+                ?.toLongOrNull()
+                ?: -1L
+            val hasFiniteSize = if (hasContentRange) {
+                rangeTotalBytes > 0L
+            } else {
+                contentLength > 0L
+            }
+            val supportsRanges = acceptRanges?.contains("bytes", ignoreCase = true) == true ||
+                rangeTotalBytes > 0L
+
+            if (hasFiniteSize && supportsRanges && lowerType != "video/mp2t") {
+                return false
+            }
+
+            return true
+        }
+
         internal fun inferIsLiveStream(
             url: String,
             mimeType: String?,
             peekedManifest: String?
         ): Boolean {
             val pathOnly = url.substringBefore('?').substringBefore('#').lowercase(Locale.ROOT)
-            val isVodContainer = listOf(
-                ".mp4", ".mkv", ".avi", ".mov", ".webm", ".m4v", ".flv", ".3gp", ".mp3", ".aac", ".m4a"
-            ).any { pathOnly.endsWith(it) }
+            val isVodContainer = VOD_CONTAINER_EXTENSIONS.any { pathOnly.endsWith(it) }
             if (isVodContainer) return false
 
             if (!peekedManifest.isNullOrBlank()) {

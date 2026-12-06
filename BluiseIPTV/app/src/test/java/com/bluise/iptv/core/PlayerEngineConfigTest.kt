@@ -133,4 +133,77 @@ class PlayerEngineConfigTest {
         )
         assertEquals("", PlayerEngine.sanitizeUrlForLog("   "))
     }
+
+    @Test
+    fun inferIsLiveFromHttpHeaders_detectsExtensionlessVodMkvAndKeepsLiveTs() {
+        assertFalse(
+            PlayerEngine.inferIsLiveFromHttpHeaders(
+                finalUrl = "https://cdn37.pixeldrain.eu.cc/api/file/zzvFXXZa",
+                contentType = "video/x-matroska",
+                contentDisposition = """inline; filename="Naadi Dosh 2022.mkv"""",
+                contentLength = 3_513_184_641L,
+                contentRange = null,
+                acceptRanges = "bytes"
+            )
+        )
+
+        assertFalse(
+            PlayerEngine.inferIsLiveFromHttpHeaders(
+                finalUrl = "https://cdn.example.com/download?id=99",
+                contentType = "application/octet-stream",
+                contentDisposition = """attachment; filename="movie.mp4"""",
+                contentLength = 2048L,
+                contentRange = "bytes 0-2047/1500000000",
+                acceptRanges = "bytes"
+            )
+        )
+
+        assertTrue(
+            PlayerEngine.inferIsLiveFromHttpHeaders(
+                finalUrl = "https://iptv.example.com/live/1234",
+                contentType = "video/mp2t",
+                contentDisposition = null,
+                contentLength = -1L,
+                contentRange = null,
+                acceptRanges = null
+            )
+        )
+
+        assertTrue(
+            PlayerEngine.inferIsLiveFromHttpHeaders(
+                finalUrl = "https://iptv.example.com/live/chunked",
+                contentType = "application/octet-stream",
+                contentDisposition = null,
+                contentLength = 2048L,
+                contentRange = "bytes 0-2047/*",
+                acceptRanges = "bytes"
+            )
+        )
+    }
+
+    @Test
+    fun probeResultCache_preservesResolvedFinalUrlAndRespectsTtl() {
+        PlayerEngine.clearProbeCache()
+        val redirector = "https://cine-one-psi.vercel.app/play?url=abc"
+        val resolved = "https://cdn37.pixeldrain.eu.cc/api/file/zzvFXXZa"
+
+        PlayerEngine.putCachedProbeResult(
+            originalUrl = redirector,
+            finalUrl = resolved,
+            mimeType = null,
+            isLive = false,
+            nowMs = 1_000_000L
+        )
+
+        val hit = PlayerEngine.getCachedProbeResult(redirector, nowMs = 1_060_000L)
+        assertNotNull(hit)
+        assertEquals(resolved, hit!!.finalUrl)
+        assertNull(hit.mimeType)
+        assertFalse(hit.isLive)
+
+        val expired = PlayerEngine.getCachedProbeResult(redirector, nowMs = 1_300_000L)
+        assertNull(expired)
+
+        PlayerEngine.clearProbeCache()
+    }
 }
