@@ -2,6 +2,7 @@ package com.bluise.iptv.core
 
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import java.net.InetAddress
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -205,5 +206,76 @@ class PlayerEngineConfigTest {
         assertNull(expired)
 
         PlayerEngine.clearProbeCache()
+    }
+
+    @Test
+    fun dohCache_hitsWithin5MinTtlExpiresAndClearsOnModeChange() {
+        PlayerEngine.clearDohCache()
+        PlayerEngine.configureDoh(PlayerEngine.DOH_CLOUDFLARE)
+
+        val host = "jiotvbpkstb.cdn.jio.com"
+        val ip = listOf(InetAddress.getByAddress(host, byteArrayOf(1, 2, 3, 4)))
+
+        PlayerEngine.putCachedDohResult(
+            mode = PlayerEngine.DOH_CLOUDFLARE,
+            hostname = host,
+            addresses = ip,
+            nowMs = 1_000_000L
+        )
+
+        val hit = PlayerEngine.getCachedDohResult(
+            mode = PlayerEngine.DOH_CLOUDFLARE,
+            hostname = " Jiotvbpkstb.Cdn.Jio.Com ",
+            nowMs = 1_250_000L
+        )
+        assertNotNull(hit)
+        assertEquals(ip, hit)
+
+        // Different DoH mode must not reuse Cloudflare entry
+        assertNull(
+            PlayerEngine.getCachedDohResult(
+                mode = PlayerEngine.DOH_GOOGLE,
+                hostname = host,
+                nowMs = 1_060_000L
+            )
+        )
+
+        // Same-mode re-configure keeps cache intact; switching mode clears cache
+        PlayerEngine.configureDoh(PlayerEngine.DOH_CLOUDFLARE)
+        assertNotNull(
+            PlayerEngine.getCachedDohResult(
+                mode = PlayerEngine.DOH_CLOUDFLARE,
+                hostname = host,
+                nowMs = 1_060_000L
+            )
+        )
+
+        // Expired after 5 minutes (300_000 ms)
+        assertNull(
+            PlayerEngine.getCachedDohResult(
+                mode = PlayerEngine.DOH_CLOUDFLARE,
+                hostname = host,
+                nowMs = 1_300_001L
+            )
+        )
+
+        // Switching DoH mode clears cached entries immediately
+        PlayerEngine.putCachedDohResult(
+            mode = PlayerEngine.DOH_CLOUDFLARE,
+            hostname = host,
+            addresses = ip,
+            nowMs = 2_000_000L
+        )
+        PlayerEngine.configureDoh(PlayerEngine.DOH_GOOGLE)
+        assertNull(
+            PlayerEngine.getCachedDohResult(
+                mode = PlayerEngine.DOH_CLOUDFLARE,
+                hostname = host,
+                nowMs = 2_010_000L
+            )
+        )
+
+        PlayerEngine.clearDohCache()
+        PlayerEngine.configureDoh(PlayerEngine.DOH_OFF)
     }
 }

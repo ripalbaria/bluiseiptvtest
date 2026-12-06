@@ -190,7 +190,11 @@ class MainActivity : AppCompatActivity() {
                     toggleFullscreen()
                 }
             },
-            onScrollChannelIntoView = { index -> channelListView?.smoothScrollToPosition(index) }
+            onScrollChannelIntoView = { index ->
+                if (!isFullscreen && channelListView?.visibility == View.VISIBLE) {
+                    channelListView?.smoothScrollToPosition(index)
+                }
+            }
         )
 
         try {
@@ -902,13 +906,15 @@ class MainActivity : AppCompatActivity() {
             if (TvManager.isTvMode) {
                 releasePlayer()
                 container.visibility = View.GONE
+            }
 
-                val currentChannel = playbackController.currentPlayingChannel
-                if (flipper?.displayedChild == 1 && currentChannel != null) {
-                    channelListView?.post {
-                        val scrollPos = channels.indexOf(currentChannel).coerceAtLeast(0)
-                        (channelListView?.layoutManager as? LinearLayoutManager)
-                            ?.scrollToPositionWithOffset(scrollPos, 0)
+            val currentChannel = playbackController.currentPlayingChannel
+            if (flipper?.displayedChild == 1 && currentChannel != null) {
+                channelListView?.post {
+                    val scrollPos = channels.indexOf(currentChannel).coerceAtLeast(0)
+                    (channelListView?.layoutManager as? LinearLayoutManager)
+                        ?.scrollToPositionWithOffset(scrollPos, 0)
+                    if (TvManager.isTvMode) {
                         channelListView?.requestFocus()
                     }
                 }

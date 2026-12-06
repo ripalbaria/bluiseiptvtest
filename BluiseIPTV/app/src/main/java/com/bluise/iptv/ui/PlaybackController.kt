@@ -48,6 +48,7 @@ class PlaybackController(
 
     companion object {
         private const val TAG = "PlaybackController"
+        private const val ZAP_DEBOUNCE_MS = 220L
     }
 
     var player: ExoPlayer? = null
@@ -70,6 +71,12 @@ class PlaybackController(
     private var pausedOnStop = false
     private var pendingFirstFrameHaptic = false
     private var retryRunnable: Runnable? = null
+    private var pendingZapRunnable: Runnable? = null
+
+    private fun cancelPendingZap() {
+        pendingZapRunnable?.let { handler.removeCallbacks(it) }
+        pendingZapRunnable = null
+    }
 
     fun isPlaybackActive(): Boolean {
         val p = player
@@ -96,6 +103,7 @@ class PlaybackController(
     }
 
     fun togglePlayPause() {
+        cancelPendingZap()
         val p = player ?: return
         if (p.isPlaying || p.playWhenReady) {
             wasPausedByUser = true
@@ -111,6 +119,7 @@ class PlaybackController(
     }
 
     fun pauseForBackground() {
+        cancelPendingZap()
         val p = player ?: return
         if (p.playWhenReady || p.isPlaying) {
             pausedOnStop = true
@@ -181,15 +190,11 @@ class PlaybackController(
         return playCatchupProgram(base, liveProg, isStartOver = true)
     }
 
-    private fun playChannelInternal(
-        playbackChannel: Channel,
+    private fun resetChannelSessionState(
         syncChannel: Channel,
         catchupProgram: EpgProgram?,
-        isStartOver: Boolean,
-        forceStaticVod: Boolean
+        isStartOver: Boolean
     ) {
-        if (playbackChannel.url.isEmpty()) return
-
         isManualTrackOverride = false
         wasPausedByUser = false
         pausedOnStop = false
@@ -200,12 +205,20 @@ class PlaybackController(
         retryRunnable?.let { handler.removeCallbacks(it) }
         retryRunnable = null
 
-        try {
-            currentPlayingChannel = syncChannel
-            activeCatchupProgram = catchupProgram
-            isStartOverSession = isStartOver
-            lastPlayedIndex = allChannelsProvider().indexOf(syncChannel)
+        currentPlayingChannel = syncChannel
+        activeCatchupProgram = catchupProgram
+        isStartOverSession = isStartOver
+        lastPlayedIndex = allChannelsProvider().indexOf(syncChannel)
+    }
 
+    private fun startPlaybackForChannel(
+        playbackChannel: Channel,
+        syncChannel: Channel,
+        forceStaticVod: Boolean
+    ) {
+        if (activity.isFinishing || activity.isDestroyed) return
+
+        try {
             if (player == null) {
                 val created = PlayerEngine.createPlayer(activity)
                 player = created
@@ -224,7 +237,6 @@ class PlaybackController(
             trackBuilder.setForceHighestSupportedBitrate(videoMode == 2)
             player!!.trackSelectionParameters = trackBuilder.build()
 
-            onBeforeChannelStart(syncChannel)
             PlayerEngine.playChannel(
                 context = activity,
                 player = player!!,
@@ -237,25 +249,62 @@ class PlaybackController(
         }
     }
 
+    private fun playChannelInternal(
+        playbackChannel: Channel,
+        syncChannel: Channel,
+        catchupProgram: EpgProgram?,
+        isStartOver: Boolean,
+        forceStaticVod: Boolean
+    ) {
+        if (playbackChannel.url.isEmpty()) return
+        cancelPendingZap()
+        resetChannelSessionState(syncChannel, catchupProgram, isStartOver)
+        onBeforeChannelStart(syncChannel)
+        startPlaybackForChannel(playbackChannel, syncChannel, forceStaticVod)
+    }
+
     fun playNextChannel() {
-        val list = channelsProvider()
-        if (list.isEmpty()) return
-        val currentIndex = resolveCurrentChannelIndex(list)
-        val nextIndex = if (currentIndex != -1 && currentIndex < list.size - 1) currentIndex + 1 else 0
-        playChannel(list[nextIndex])
-        onScrollChannelIntoView(nextIndex)
+        zapByOffset(1)
     }
 
     fun playPreviousChannel() {
+        zapByOffset(-1)
+    }
+
+    private fun zapByOffset(delta: Int) {
         val list = channelsProvider()
         if (list.isEmpty()) return
         val currentIndex = resolveCurrentChannelIndex(list)
-        val prevIndex = if (currentIndex > 0) currentIndex - 1 else list.size - 1
-        playChannel(list[prevIndex])
-        onScrollChannelIntoView(prevIndex)
+        val targetIndex = if (delta > 0) {
+            if (currentIndex != -1 && currentIndex < list.size - 1) currentIndex + 1 else 0
+        } else {
+            if (currentIndex > 0) currentIndex - 1 else list.size - 1
+        }
+        val targetChannel = list[targetIndex]
+        if (targetChannel.url.isEmpty()) return
+
+        if (player == null) {
+            playChannel(targetChannel)
+            onScrollChannelIntoView(targetIndex)
+            return
+        }
+
+        // Update UI/selection immediately so rapid presses step cleanly through channels.
+        resetChannelSessionState(targetChannel, catchupProgram = null, isStartOver = false)
+        onBeforeChannelStart(targetChannel)
+        onScrollChannelIntoView(targetIndex)
+
+        cancelPendingZap()
+        val runnable = Runnable {
+            pendingZapRunnable = null
+            startPlaybackForChannel(targetChannel, targetChannel, forceStaticVod = false)
+        }
+        pendingZapRunnable = runnable
+        handler.postDelayed(runnable, ZAP_DEBOUNCE_MS)
     }
 
     fun release() {
+        cancelPendingZap()
         wasPausedByUser = false
         pausedOnStop = false
         pendingFirstFrameHaptic = false

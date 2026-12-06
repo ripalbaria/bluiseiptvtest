@@ -72,6 +72,8 @@ class PlayerEngine {
 
         private const val PROBE_TIMEOUT_SEC = 12L
         private const val PROBE_CACHE_TTL_MS = 3 * 60 * 1000L
+        private const val DOH_CACHE_TTL_MS = 5 * 60 * 1000L
+        private const val MAX_DOH_CACHE_SIZE = 256
 
         /**
          * Cookie conflict rule (same cookie name M3U me bhi ho aur server ne bhi bheji ho):
@@ -221,8 +223,58 @@ class PlayerEngine {
                 .build()
         }
 
+        private data class DnsCacheEntry(
+            val addresses: List<InetAddress>,
+            val cachedAtMs: Long
+        )
+
+        private val dohCacheLock = Any()
+        private val dohCache = object : LinkedHashMap<String, DnsCacheEntry>(64, 0.75f, true) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<String, DnsCacheEntry>?
+            ): Boolean = size > MAX_DOH_CACHE_SIZE
+        }
+
+        internal fun getCachedDohResult(
+            mode: Int,
+            hostname: String,
+            nowMs: Long = System.currentTimeMillis()
+        ): List<InetAddress>? {
+            val normalized = hostname.trim().lowercase(Locale.ROOT)
+            if (normalized.isEmpty()) return null
+            val key = "$mode|$normalized"
+            return synchronized(dohCacheLock) {
+                val entry = dohCache[key] ?: return@synchronized null
+                if (nowMs - entry.cachedAtMs > DOH_CACHE_TTL_MS) {
+                    dohCache.remove(key)
+                    return@synchronized null
+                }
+                entry.addresses
+            }
+        }
+
+        internal fun putCachedDohResult(
+            mode: Int,
+            hostname: String,
+            addresses: List<InetAddress>,
+            nowMs: Long = System.currentTimeMillis()
+        ) {
+            if (addresses.isEmpty()) return
+            val normalized = hostname.trim().lowercase(Locale.ROOT)
+            if (normalized.isEmpty()) return
+            val key = "$mode|$normalized"
+            synchronized(dohCacheLock) {
+                dohCache[key] = DnsCacheEntry(addresses.toList(), nowMs)
+            }
+        }
+
+        internal fun clearDohCache() {
+            synchronized(dohCacheLock) { dohCache.clear() }
+        }
+
         /**
-         * Dynamic DNS-over-HTTPS resolver with safe fallback to system DNS for LAN/offline hosts.
+         * Dynamic DNS-over-HTTPS resolver with 5-minute in-memory cache and safe fallback
+         * to system DNS for LAN/offline hosts.
          */
         private object DynamicDns : Dns {
             @Volatile var mode: Int = DOH_OFF
@@ -233,15 +285,28 @@ class PlayerEngine {
                 if (newMode == mode && (newMode == DOH_OFF || doh != null)) return
                 mode = newMode
                 doh = buildDohResolver(newMode)
+                clearDohCache()
             }
 
             override fun lookup(hostname: String): List<InetAddress> {
+                val activeMode = mode
                 val activeDoh = doh ?: return Dns.SYSTEM.lookup(hostname)
                 if (isLocalOrIpHost(hostname)) {
                     return Dns.SYSTEM.lookup(hostname)
                 }
+                getCachedDohResult(activeMode, hostname)?.let { cached ->
+                    return cached
+                }
                 return try {
-                    activeDoh.lookup(hostname).ifEmpty { Dns.SYSTEM.lookup(hostname) }
+                    val resolved = activeDoh.lookup(hostname)
+                    if (resolved.isNotEmpty()) {
+                        if (mode == activeMode) {
+                            putCachedDohResult(activeMode, hostname, resolved)
+                        }
+                        resolved
+                    } else {
+                        Dns.SYSTEM.lookup(hostname)
+                    }
                 } catch (e: Exception) {
                     Log.w(TAG, "DoH lookup failed for $hostname (${e.message}), falling back to system DNS")
                     Dns.SYSTEM.lookup(hostname)
@@ -527,8 +592,6 @@ class PlayerEngine {
             configureDohFromPrefs(context)
             activeProbeCall?.cancel()
             activeProbeCall = null
-            player.stop()
-            player.clearMediaItems()
             setAudioSyncOffsetMs(getChannelAudioSyncMs(context, syncChannel))
             val currentGeneration = playbackGeneration.incrementAndGet()
 
@@ -605,6 +668,8 @@ class PlayerEngine {
                         generation = generation
                     )
                 } else {
+                    player.stop()
+                    player.clearMediaItems()
                     probeAndPlay(
                         context = context,
                         player = player,
