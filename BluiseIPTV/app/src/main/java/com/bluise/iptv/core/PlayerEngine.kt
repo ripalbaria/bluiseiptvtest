@@ -23,6 +23,8 @@ import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
 import androidx.media3.exoplayer.drm.FrameworkMediaDrm
 import androidx.media3.exoplayer.drm.HttpMediaDrmCallback
 import androidx.media3.exoplayer.drm.LocalMediaDrmCallback
+import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultAllocator
@@ -514,6 +516,32 @@ class PlayerEngine {
 
         // ---------------- Player ----------------
 
+        internal fun prioritizeHardwareDecoders(decoders: List<MediaCodecInfo>): List<MediaCodecInfo> {
+            if (decoders.size <= 1) return decoders
+            return decoders.sortedBy { info ->
+                when {
+                    info.softwareOnly -> 2
+                    info.hardwareAccelerated -> 0
+                    else -> 1
+                }
+            }
+        }
+
+        private val hardwareFirstCodecSelector = object : MediaCodecSelector {
+            override fun getDecoderInfos(
+                mimeType: String,
+                requiresSecureDecoder: Boolean,
+                requiresTunnelingDecoder: Boolean
+            ): List<MediaCodecInfo> {
+                val decoders = MediaCodecSelector.DEFAULT.getDecoderInfos(
+                    mimeType,
+                    requiresSecureDecoder,
+                    requiresTunnelingDecoder
+                )
+                return prioritizeHardwareDecoders(decoders)
+            }
+        }
+
         fun createPlayer(context: Context): ExoPlayer {
             configureDohFromPrefs(context)
 
@@ -532,6 +560,7 @@ class PlayerEngine {
                 }
             }
                 .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
+                .setMediaCodecSelector(hardwareFirstCodecSelector)
                 .setEnableDecoderFallback(true)
 
             val trackSelector = DefaultTrackSelector(context).apply {

@@ -1,7 +1,10 @@
 package com.bluise.iptv.core
 
+import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import java.net.InetAddress
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -277,5 +280,71 @@ class PlayerEngineConfigTest {
 
         PlayerEngine.clearDohCache()
         PlayerEngine.configureDoh(PlayerEngine.DOH_OFF)
+    }
+
+    @OptIn(UnstableApi::class)
+    @Test
+    fun prioritizeHardwareDecoders_placesHardwareBeforeSoftwareAndPreservesOrder() {
+        val swGoogle = MediaCodecInfo.newInstance(
+            "c2.android.avc.decoder",
+            MimeTypes.VIDEO_H264,
+            MimeTypes.VIDEO_H264,
+            null,
+            false,
+            true,
+            false,
+            false,
+            false
+        )
+        val vendorHybrid = MediaCodecInfo.newInstance(
+            "OMX.vendor.avc.decoder",
+            MimeTypes.VIDEO_H264,
+            MimeTypes.VIDEO_H264,
+            null,
+            false,
+            false,
+            true,
+            false,
+            false
+        )
+        val hwPrimary = MediaCodecInfo.newInstance(
+            "c2.qti.avc.decoder",
+            MimeTypes.VIDEO_H264,
+            MimeTypes.VIDEO_H264,
+            null,
+            true,
+            false,
+            true,
+            false,
+            false
+        )
+        val hwSecondary = MediaCodecInfo.newInstance(
+            "OMX.qcom.video.decoder.avc",
+            MimeTypes.VIDEO_H264,
+            MimeTypes.VIDEO_H264,
+            null,
+            true,
+            false,
+            true,
+            false,
+            false
+        )
+
+        val prioritized = PlayerEngine.prioritizeHardwareDecoders(
+            listOf(swGoogle, vendorHybrid, hwPrimary, hwSecondary)
+        )
+
+        assertEquals(
+            listOf(
+                "c2.qti.avc.decoder",
+                "OMX.qcom.video.decoder.avc",
+                "OMX.vendor.avc.decoder",
+                "c2.android.avc.decoder"
+            ),
+            prioritized.map { it.name }
+        )
+
+        val singleSw = listOf(swGoogle)
+        assertEquals(singleSw, PlayerEngine.prioritizeHardwareDecoders(singleSw))
     }
 }
