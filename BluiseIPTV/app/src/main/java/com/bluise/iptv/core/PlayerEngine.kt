@@ -493,6 +493,7 @@ class PlayerEngine {
             val prefs = context.applicationContext
                 .getSharedPreferences(PREFS_AUDIO_SYNC, Context.MODE_PRIVATE)
             val key = buildAudioSyncKey(channel)
+            if (!prefs.contains(key)) return 0L
             val rawValue = prefs.all[key]
             val offset = when (rawValue) {
                 is Number -> rawValue.toLong()
@@ -572,7 +573,7 @@ class PlayerEngine {
 
             val loadControl = DefaultLoadControl.Builder()
                 .setAllocator(DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE))
-                .setBufferDurationsMs(15_000, 45_000, 500, 3_000)
+                .setBufferDurationsMs(15_000, 45_000, 500, 1_500)
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build()
 
@@ -930,9 +931,8 @@ class PlayerEngine {
             if (isLiveStream) {
                 builder.setLiveConfiguration(
                     MediaItem.LiveConfiguration.Builder()
-                        .setMinOffsetMs(10_000)
-                        .setTargetOffsetMs(30_000)
-                        .setMaxOffsetMs(45_000)
+                        .setTargetOffsetMs(40_000)
+                        .setMaxOffsetMs(50_000)
                         .setMinPlaybackSpeed(1f)
                         .setMaxPlaybackSpeed(1f)
                         .build()

@@ -173,8 +173,19 @@ class MainActivity : AppCompatActivity() {
                 pipController.updatePipParamsIfInPip()
             },
             onBitrateUpdated = { info -> hudController.showDebugBitrate(info) },
-            onBeforeChannelStart = { ch ->
-                hideOverlayList()
+            onBeforeChannelStart = {
+                if (overlayChannelListView?.visibility == View.VISIBLE) {
+                    hideOverlayList()
+                }
+                if (hudController.playerContainer?.visibility != View.VISIBLE) {
+                    hudController.playerContainer?.visibility = View.VISIBLE
+                }
+                btnSettings?.visibility = View.GONE
+                if (TvManager.isTvMode && !isFullscreen) {
+                    toggleFullscreen()
+                }
+            },
+            onAfterChannelStart = { ch ->
                 hudController.ensureDebugTextAttached()
                 showControls()
                 val catchupProg = playbackController.activeCatchupProgram
@@ -184,11 +195,6 @@ class MainActivity : AppCompatActivity() {
                     ch.name
                 }
                 hudController.showChannelNameOverlay(overlayTitle)
-                hudController.playerContainer?.visibility = View.VISIBLE
-                btnSettings?.visibility = View.GONE
-                if (TvManager.isTvMode && !isFullscreen) {
-                    toggleFullscreen()
-                }
             },
             onScrollChannelIntoView = { index ->
                 if (!isFullscreen && channelListView?.visibility == View.VISIBLE) {

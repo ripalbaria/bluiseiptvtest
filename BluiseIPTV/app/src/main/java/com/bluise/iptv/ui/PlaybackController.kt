@@ -20,6 +20,7 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.bluise.iptv.TvManager
@@ -43,12 +44,12 @@ class PlaybackController(
     private val onPlayStateChanged: (isActive: Boolean) -> Unit,
     private val onBitrateUpdated: (info: String) -> Unit,
     private val onBeforeChannelStart: (channel: Channel) -> Unit,
+    private val onAfterChannelStart: (channel: Channel) -> Unit,
     private val onScrollChannelIntoView: (index: Int) -> Unit
 ) {
 
     companion object {
         private const val TAG = "PlaybackController"
-        private const val ZAP_DEBOUNCE_MS = 220L
     }
 
     var player: ExoPlayer? = null
@@ -71,12 +72,6 @@ class PlaybackController(
     private var pausedOnStop = false
     private var pendingFirstFrameHaptic = false
     private var retryRunnable: Runnable? = null
-    private var pendingZapRunnable: Runnable? = null
-
-    private fun cancelPendingZap() {
-        pendingZapRunnable?.let { handler.removeCallbacks(it) }
-        pendingZapRunnable = null
-    }
 
     fun isPlaybackActive(): Boolean {
         val p = player
@@ -103,7 +98,6 @@ class PlaybackController(
     }
 
     fun togglePlayPause() {
-        cancelPendingZap()
         val p = player ?: return
         if (p.isPlaying || p.playWhenReady) {
             wasPausedByUser = true
@@ -119,7 +113,6 @@ class PlaybackController(
     }
 
     fun pauseForBackground() {
-        cancelPendingZap()
         val p = player ?: return
         if (p.playWhenReady || p.isPlaying) {
             pausedOnStop = true
@@ -231,10 +224,17 @@ class PlaybackController(
             val prefs = activity.getSharedPreferences(PlayerEngine.PREFS_SETTINGS, Context.MODE_PRIVATE)
             val videoMode = prefs.getInt("video_mode", 0)
 
-            val trackBuilder = player!!.trackSelectionParameters.buildUpon()
+            val selector = player!!.trackSelector as? DefaultTrackSelector
+            val trackBuilder = selector?.buildUponParameters()
+                ?: player!!.trackSelectionParameters.buildUpon()
             trackBuilder.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
             trackBuilder.setPreferredAudioLanguages("hi", "en")
             trackBuilder.setForceHighestSupportedBitrate(videoMode == 2)
+            if (videoMode == 2) {
+                trackBuilder.clearViewportSizeConstraints()
+            } else if (trackBuilder is DefaultTrackSelector.Parameters.Builder) {
+                trackBuilder.setViewportSizeToPhysicalDisplaySize(activity, true)
+            }
             player!!.trackSelectionParameters = trackBuilder.build()
 
             PlayerEngine.playChannel(
@@ -257,10 +257,10 @@ class PlaybackController(
         forceStaticVod: Boolean
     ) {
         if (playbackChannel.url.isEmpty()) return
-        cancelPendingZap()
         resetChannelSessionState(syncChannel, catchupProgram, isStartOver)
         onBeforeChannelStart(syncChannel)
         startPlaybackForChannel(playbackChannel, syncChannel, forceStaticVod)
+        onAfterChannelStart(syncChannel)
     }
 
     fun playNextChannel() {
@@ -280,31 +280,11 @@ class PlaybackController(
         } else {
             if (currentIndex > 0) currentIndex - 1 else list.size - 1
         }
-        val targetChannel = list[targetIndex]
-        if (targetChannel.url.isEmpty()) return
-
-        if (player == null) {
-            playChannel(targetChannel)
-            onScrollChannelIntoView(targetIndex)
-            return
-        }
-
-        // Update UI/selection immediately so rapid presses step cleanly through channels.
-        resetChannelSessionState(targetChannel, catchupProgram = null, isStartOver = false)
-        onBeforeChannelStart(targetChannel)
+        playChannel(list[targetIndex])
         onScrollChannelIntoView(targetIndex)
-
-        cancelPendingZap()
-        val runnable = Runnable {
-            pendingZapRunnable = null
-            startPlaybackForChannel(targetChannel, targetChannel, forceStaticVod = false)
-        }
-        pendingZapRunnable = runnable
-        handler.postDelayed(runnable, ZAP_DEBOUNCE_MS)
     }
 
     fun release() {
-        cancelPendingZap()
         wasPausedByUser = false
         pausedOnStop = false
         pendingFirstFrameHaptic = false
@@ -400,9 +380,13 @@ class PlaybackController(
                 val videoMode = prefs.getInt("video_mode", 0)
                 if (videoMode != 1 && videoMode != 2) return
 
-                var targetBitrate = if (videoMode == 1) Int.MAX_VALUE else -1
-                var targetGroupIndex = -1
-                var targetTrackIndex = -1
+                var supportedBitrate = if (videoMode == 1) Int.MAX_VALUE else -1
+                var supportedGroupIndex = -1
+                var supportedTrackIndex = -1
+
+                var anyBitrate = if (videoMode == 1) Int.MAX_VALUE else -1
+                var anyGroupIndex = -1
+                var anyTrackIndex = -1
 
                 for (i in 0 until tracks.groups.size) {
                     val group = tracks.groups[i]
@@ -410,21 +394,37 @@ class PlaybackController(
                         for (j in 0 until group.length) {
                             val bit = group.getTrackFormat(j).bitrate
                             if (bit > 0) {
-                                if ((videoMode == 1 && bit < targetBitrate) ||
-                                    (videoMode == 2 && bit > targetBitrate)
-                                ) {
-                                    targetBitrate = bit
-                                    targetGroupIndex = i
-                                    targetTrackIndex = j
+                                val betterAny = (videoMode == 1 && bit < anyBitrate) ||
+                                    (videoMode == 2 && bit > anyBitrate)
+                                if (betterAny) {
+                                    anyBitrate = bit
+                                    anyGroupIndex = i
+                                    anyTrackIndex = j
+                                }
+                                if (group.isTrackSupported(j)) {
+                                    val betterSupported = (videoMode == 1 && bit < supportedBitrate) ||
+                                        (videoMode == 2 && bit > supportedBitrate)
+                                    if (betterSupported) {
+                                        supportedBitrate = bit
+                                        supportedGroupIndex = i
+                                        supportedTrackIndex = j
+                                    }
                                 }
                             }
                         }
                     }
                 }
 
+                val targetGroupIndex = if (supportedGroupIndex != -1) supportedGroupIndex else anyGroupIndex
+                val targetTrackIndex = if (supportedTrackIndex != -1) supportedTrackIndex else anyTrackIndex
+
                 if (targetGroupIndex != -1 && targetTrackIndex != -1) {
+                    val targetTracksGroup = tracks.groups[targetGroupIndex]
+                    if (targetTracksGroup.isTrackSelected(targetTrackIndex)) {
+                        return
+                    }
                     val activePlayer = player ?: return
-                    val targetGroup = tracks.groups[targetGroupIndex].mediaTrackGroup
+                    val targetGroup = targetTracksGroup.mediaTrackGroup
                     val currentParams = activePlayer.trackSelectionParameters
                     val overrideConfig = currentParams.overrides[targetGroup]
                     val isAlreadyLocked = overrideConfig != null &&

@@ -83,6 +83,13 @@ class PlayerHudController(
 
     private var updateSeekRunnable: Runnable? = null
     private val osdTimeFormat = SimpleDateFormat("h:mm a", Locale.getDefault())
+    private var lastStripChannelKey: String? = null
+    private var lastStripLogoUrl: String? = null
+    private var lastStripLogoLoaded: Boolean = false
+    private var lastStripCurrentShow: EpgProgram? = null
+    private var lastStripNextShow: EpgProgram? = null
+    private var lastStripEpgLoaded: Boolean = false
+    private var hasCachedLiveStrip: Boolean = false
 
     private var playerProvider: () -> Player? = { null }
     private var channelProvider: () -> Channel? = { null }
@@ -501,23 +508,31 @@ class PlayerHudController(
 
         epgChannelName?.text = channel.name
 
-        if (!channel.logoUrl.isNullOrEmpty()) {
-            epgChannelLogo?.let {
-                Glide.with(activity)
-                    .load(channel.logoUrl)
-                    .apply(
-                        RequestOptions()
-                            .placeholder(android.R.drawable.ic_menu_gallery)
-                            .error(android.R.drawable.ic_menu_gallery)
-                            .override(100, 100)
-                    )
-                    .into(it)
+        val logoUrl = channel.logoUrl
+        if (!logoUrl.isNullOrEmpty()) {
+            if (!lastStripLogoLoaded || lastStripLogoUrl != logoUrl) {
+                lastStripLogoUrl = logoUrl
+                lastStripLogoLoaded = true
+                epgChannelLogo?.let {
+                    Glide.with(activity)
+                        .load(logoUrl)
+                        .apply(
+                            RequestOptions()
+                                .placeholder(android.R.drawable.ic_menu_gallery)
+                                .error(android.R.drawable.ic_menu_gallery)
+                                .override(100, 100)
+                        )
+                        .into(it)
+                }
             }
-        } else {
+        } else if (lastStripLogoUrl != null || !lastStripLogoLoaded) {
+            lastStripLogoUrl = null
+            lastStripLogoLoaded = true
             epgChannelLogo?.setImageResource(android.R.drawable.ic_menu_gallery)
         }
 
         if (catchupProgram != null) {
+            hasCachedLiveStrip = false
             epgStripLayout?.visibility = View.VISIBLE
             val startStr = osdTimeFormat.format(Date(catchupProgram.startMs))
             val endStr = if (catchupProgram.endMs > 0L) osdTimeFormat.format(Date(catchupProgram.endMs)) else ""
@@ -537,39 +552,63 @@ class PlayerHudController(
             return
         }
 
-        val (currentShow, nextShow) = EpgManager.getCurrentAndNextProgram(channel.tvgId, channel.name)
+        val channelKey = "${channel.tvgId.orEmpty()}|${channel.name}|${channel.url}"
+        val now = System.currentTimeMillis()
+        val epgLoadedNow = EpgManager.isEpgLoaded
+        val cachedCurrent = lastStripCurrentShow
+        val cachedNext = lastStripNextShow
+        val cacheValid = hasCachedLiveStrip &&
+            lastStripChannelKey == channelKey &&
+            lastStripEpgLoaded == epgLoadedNow &&
+            (cachedCurrent == null || now < cachedCurrent.endMs) &&
+            (cachedCurrent != null || cachedNext == null || now < cachedNext.startMs)
+
+        val currentShow: EpgProgram?
+        val nextShow: EpgProgram?
+        if (cacheValid) {
+            currentShow = cachedCurrent
+            nextShow = cachedNext
+        } else {
+            val resolved = EpgManager.getCurrentAndNextProgram(channel.tvgId, channel.name)
+            currentShow = resolved.first
+            nextShow = resolved.second
+            lastStripChannelKey = channelKey
+            lastStripCurrentShow = currentShow
+            lastStripNextShow = nextShow
+            lastStripEpgLoaded = epgLoadedNow
+            hasCachedLiveStrip = true
+
+            if (currentShow != null) {
+                epgStripLayout?.visibility = View.VISIBLE
+                val startStr = osdTimeFormat.format(Date(currentShow.startMs))
+                val endStr = osdTimeFormat.format(Date(currentShow.endMs))
+                epgCurrentTime?.text = "$startStr - $endStr"
+                epgCurrentTitle?.text = currentShow.title
+
+                if (nextShow != null) {
+                    val nextStartStr = osdTimeFormat.format(Date(nextShow.startMs))
+                    val nextEndStr = osdTimeFormat.format(Date(nextShow.endMs))
+                    epgNextTime?.text = "$nextStartStr - $nextEndStr"
+                    epgNextTitle?.text = nextShow.title
+                } else {
+                    epgNextTime?.text = ""
+                    epgNextTitle?.text = "No upcoming show"
+                }
+            } else {
+                epgStripLayout?.visibility = View.GONE
+            }
+        }
 
         if (currentShow != null) {
             epgStripLayout?.visibility = View.VISIBLE
-
-            val startStr = osdTimeFormat.format(Date(currentShow.startMs))
-            val endStr = osdTimeFormat.format(Date(currentShow.endMs))
-
-            epgCurrentTime?.text = "$startStr - $endStr"
-            epgCurrentTitle?.text = currentShow.title
-
-            val now = System.currentTimeMillis()
             val totalDuration = currentShow.endMs - currentShow.startMs
             val elapsed = now - currentShow.startMs
-
             if (totalDuration > 0 && elapsed > 0) {
                 epgCurrentProgress?.progress =
                     ((elapsed.toFloat() / totalDuration.toFloat()) * 100).toInt()
             } else {
                 epgCurrentProgress?.progress = 0
             }
-
-            if (nextShow != null) {
-                val nextStartStr = osdTimeFormat.format(Date(nextShow.startMs))
-                val nextEndStr = osdTimeFormat.format(Date(nextShow.endMs))
-                epgNextTime?.text = "$nextStartStr - $nextEndStr"
-                epgNextTitle?.text = nextShow.title
-            } else {
-                epgNextTime?.text = ""
-                epgNextTitle?.text = "No upcoming show"
-            }
-        } else {
-            epgStripLayout?.visibility = View.GONE
         }
     }
 

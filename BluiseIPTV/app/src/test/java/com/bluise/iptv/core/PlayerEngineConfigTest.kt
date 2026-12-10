@@ -50,7 +50,8 @@ class PlayerEngineConfigTest {
         assertEquals(MediaItem.LiveConfiguration.UNSET, vodItem.liveConfiguration)
 
         val liveItem = PlayerEngine.buildMediaItemBuilder("https://cdn.example.com/live.m3u8", null, isLiveStream = true).build()
-        assertEquals(30_000L, liveItem.liveConfiguration.targetOffsetMs)
+        assertEquals(40_000L, liveItem.liveConfiguration.targetOffsetMs)
+        assertEquals(50_000L, liveItem.liveConfiguration.maxOffsetMs)
         assertEquals(1f, liveItem.liveConfiguration.minPlaybackSpeed)
         assertEquals(1f, liveItem.liveConfiguration.maxPlaybackSpeed)
     }
