@@ -3,7 +3,9 @@ package com.bluise.iptv.ui
 import androidx.annotation.OptIn
 import androidx.media3.common.Format
 import androidx.media3.common.util.UnstableApi
+import com.bluise.iptv.ui.PlaybackController.Companion.formatRateForHud
 import com.bluise.iptv.ui.PlaybackController.Companion.selectBestDisplayModeId
+import com.bluise.iptv.ui.PlaybackController.Companion.snapStandardFrameRate
 import com.bluise.iptv.ui.PlaybackController.DisplayModeCandidate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -71,5 +73,26 @@ class DisplayRefreshRateMatchingTest {
         assertNull(selectBestDisplayModeId(0f, mode4k60, listOf(mode4k60, mode4k24)))
         assertNull(selectBestDisplayModeId(25.0f, phone60, listOf(phone60, phone120)))
         assertNull(selectBestDisplayModeId(24.0f, mode4k60, listOf(mode4k60)))
+    }
+
+    @Test
+    fun snapStandardFrameRate_snapsMeasuredBroadcastRatesAccurately() {
+        assertEquals(23.976f, snapStandardFrameRate(23.974f), 0.001f)
+        assertEquals(24.0f, snapStandardFrameRate(24.02f), 0.001f)
+        assertEquals(25.0f, snapStandardFrameRate(24.98f), 0.001f)
+        assertEquals(29.97f, snapStandardFrameRate(29.96f), 0.001f)
+        assertEquals(50.0f, snapStandardFrameRate(50.04f), 0.001f)
+        assertEquals(59.94f, snapStandardFrameRate(59.92f), 0.001f)
+        assertEquals(60.0f, snapStandardFrameRate(60.02f), 0.001f)
+        assertEquals(Format.NO_VALUE.toFloat(), snapStandardFrameRate(-1f), 0.001f)
+    }
+
+    @Test
+    fun formatRateForHud_formatsIntegersAndDecimalsCleanly() {
+        assertEquals("25", formatRateForHud(25.0f))
+        assertEquals("50", formatRateForHud(50.0f))
+        assertEquals("60", formatRateForHud(60.0f))
+        assertEquals("23.98", formatRateForHud(23.976f))
+        assertEquals("59.94", formatRateForHud(59.94f))
     }
 }
