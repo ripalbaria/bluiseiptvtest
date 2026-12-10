@@ -63,6 +63,7 @@ class PlaybackController(
     var lastPlayedIndex: Int = -1
         private set
     var isManualTrackOverride: Boolean = false
+    private var lastAppliedVideoMode: Int = -1
     var resizeMode: Int = AspectRatioFrameLayout.RESIZE_MODE_FIT
         private set
 
@@ -131,6 +132,86 @@ class PlaybackController(
                 p.play()
                 onPlayStateChanged(isUiPlayButtonActive())
             }
+        }
+    }
+
+    fun syncVideoQualityFromPrefs() {
+        val activePlayer = player ?: return
+        val videoMode = readVideoMode()
+        if (!shouldSyncVideoQuality(lastAppliedVideoMode, videoMode)) return
+
+        lastAppliedVideoMode = videoMode
+        isManualTrackOverride = false
+        applyVideoModeParameters(activePlayer, videoMode)
+        lockConfiguredVideoTrackIfNeeded(activePlayer, activePlayer.currentTracks, videoMode)
+    }
+
+    private fun readVideoMode(): Int =
+        activity.getSharedPreferences(PlayerEngine.PREFS_SETTINGS, Context.MODE_PRIVATE)
+            .getInt("video_mode", VIDEO_MODE_AUTO)
+
+    private fun applyVideoModeParameters(activePlayer: ExoPlayer, videoMode: Int) {
+        val selector = activePlayer.trackSelector as? DefaultTrackSelector
+        val trackBuilder = selector?.buildUponParameters()
+            ?: activePlayer.trackSelectionParameters.buildUpon()
+        trackBuilder.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+        trackBuilder.setPreferredAudioLanguages("hi", "en")
+        trackBuilder.setForceLowestBitrate(videoMode == VIDEO_MODE_DATA_SAVER)
+        trackBuilder.setForceHighestSupportedBitrate(videoMode == VIDEO_MODE_HIGH)
+        if (videoMode == VIDEO_MODE_HIGH) {
+            trackBuilder.clearViewportSizeConstraints()
+        } else if (trackBuilder is DefaultTrackSelector.Parameters.Builder) {
+            trackBuilder.setViewportSizeToPhysicalDisplaySize(activity, true)
+        }
+        activePlayer.trackSelectionParameters = trackBuilder.build()
+    }
+
+    private fun lockConfiguredVideoTrackIfNeeded(
+        activePlayer: ExoPlayer,
+        tracks: Tracks,
+        videoMode: Int
+    ) {
+        if (videoMode != VIDEO_MODE_DATA_SAVER && videoMode != VIDEO_MODE_HIGH) return
+
+        val candidates = ArrayList<VideoTrackCandidate>()
+        for (i in 0 until tracks.groups.size) {
+            val group = tracks.groups[i]
+            if (group.type == C.TRACK_TYPE_VIDEO) {
+                for (j in 0 until group.length) {
+                    val format = group.getTrackFormat(j)
+                    candidates.add(
+                        VideoTrackCandidate(
+                            groupIndex = i,
+                            trackIndex = j,
+                            bitrate = format.bitrate,
+                            width = format.width,
+                            height = format.height,
+                            isSupported = group.isTrackSupported(j)
+                        )
+                    )
+                }
+            }
+        }
+
+        val target = selectBestVideoTrackCandidate(candidates, videoMode) ?: return
+        val targetTracksGroup = tracks.groups[target.groupIndex]
+        if (targetTracksGroup.isTrackSelected(target.trackIndex)) {
+            return
+        }
+
+        val targetGroup = targetTracksGroup.mediaTrackGroup
+        val currentParams = activePlayer.trackSelectionParameters
+        val overrideConfig = currentParams.overrides[targetGroup]
+        val isAlreadyLocked = overrideConfig != null &&
+            overrideConfig.trackIndices.size == 1 &&
+            overrideConfig.trackIndices.contains(target.trackIndex) &&
+            currentParams.overrides.keys.count { it.type == C.TRACK_TYPE_VIDEO } == 1
+
+        if (!isAlreadyLocked) {
+            val builder = currentParams.buildUpon()
+            builder.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+            builder.setOverrideForType(TrackSelectionOverride(targetGroup, target.trackIndex))
+            activePlayer.trackSelectionParameters = builder.build()
         }
     }
 
@@ -221,21 +302,9 @@ class PlaybackController(
                 created.addListener(createPlayerListener())
             }
 
-            val prefs = activity.getSharedPreferences(PlayerEngine.PREFS_SETTINGS, Context.MODE_PRIVATE)
-            val videoMode = prefs.getInt("video_mode", 0)
-
-            val selector = player!!.trackSelector as? DefaultTrackSelector
-            val trackBuilder = selector?.buildUponParameters()
-                ?: player!!.trackSelectionParameters.buildUpon()
-            trackBuilder.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-            trackBuilder.setPreferredAudioLanguages("hi", "en")
-            trackBuilder.setForceHighestSupportedBitrate(videoMode == 2)
-            if (videoMode == 2) {
-                trackBuilder.clearViewportSizeConstraints()
-            } else if (trackBuilder is DefaultTrackSelector.Parameters.Builder) {
-                trackBuilder.setViewportSizeToPhysicalDisplaySize(activity, true)
-            }
-            player!!.trackSelectionParameters = trackBuilder.build()
+            val videoMode = readVideoMode()
+            lastAppliedVideoMode = videoMode
+            applyVideoModeParameters(player!!, videoMode)
 
             PlayerEngine.playChannel(
                 context = activity,
@@ -376,67 +445,8 @@ class PlaybackController(
 
             override fun onTracksChanged(tracks: Tracks) {
                 if (isManualTrackOverride) return
-                val prefs = activity.getSharedPreferences(PlayerEngine.PREFS_SETTINGS, Context.MODE_PRIVATE)
-                val videoMode = prefs.getInt("video_mode", 0)
-                if (videoMode != 1 && videoMode != 2) return
-
-                var supportedBitrate = if (videoMode == 1) Int.MAX_VALUE else -1
-                var supportedGroupIndex = -1
-                var supportedTrackIndex = -1
-
-                var anyBitrate = if (videoMode == 1) Int.MAX_VALUE else -1
-                var anyGroupIndex = -1
-                var anyTrackIndex = -1
-
-                for (i in 0 until tracks.groups.size) {
-                    val group = tracks.groups[i]
-                    if (group.type == C.TRACK_TYPE_VIDEO) {
-                        for (j in 0 until group.length) {
-                            val bit = group.getTrackFormat(j).bitrate
-                            if (bit > 0) {
-                                val betterAny = (videoMode == 1 && bit < anyBitrate) ||
-                                    (videoMode == 2 && bit > anyBitrate)
-                                if (betterAny) {
-                                    anyBitrate = bit
-                                    anyGroupIndex = i
-                                    anyTrackIndex = j
-                                }
-                                if (group.isTrackSupported(j)) {
-                                    val betterSupported = (videoMode == 1 && bit < supportedBitrate) ||
-                                        (videoMode == 2 && bit > supportedBitrate)
-                                    if (betterSupported) {
-                                        supportedBitrate = bit
-                                        supportedGroupIndex = i
-                                        supportedTrackIndex = j
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                val targetGroupIndex = if (supportedGroupIndex != -1) supportedGroupIndex else anyGroupIndex
-                val targetTrackIndex = if (supportedTrackIndex != -1) supportedTrackIndex else anyTrackIndex
-
-                if (targetGroupIndex != -1 && targetTrackIndex != -1) {
-                    val targetTracksGroup = tracks.groups[targetGroupIndex]
-                    if (targetTracksGroup.isTrackSelected(targetTrackIndex)) {
-                        return
-                    }
-                    val activePlayer = player ?: return
-                    val targetGroup = targetTracksGroup.mediaTrackGroup
-                    val currentParams = activePlayer.trackSelectionParameters
-                    val overrideConfig = currentParams.overrides[targetGroup]
-                    val isAlreadyLocked = overrideConfig != null &&
-                        overrideConfig.trackIndices.contains(targetTrackIndex)
-
-                    if (!isAlreadyLocked) {
-                        val builder = currentParams.buildUpon()
-                        builder.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-                        builder.setOverrideForType(TrackSelectionOverride(targetGroup, targetTrackIndex))
-                        activePlayer.trackSelectionParameters = builder.build()
-                    }
-                }
+                val activePlayer = player ?: return
+                lockConfiguredVideoTrackIfNeeded(activePlayer, tracks, readVideoMode())
             }
         }
     }
@@ -501,6 +511,59 @@ class PlaybackController(
                 @Suppress("DEPRECATION")
                 vibrator.vibrate(5L)
             }
+        }
+    }
+
+    internal data class VideoTrackCandidate(
+        val groupIndex: Int,
+        val trackIndex: Int,
+        val bitrate: Int,
+        val width: Int,
+        val height: Int,
+        val isSupported: Boolean
+    )
+
+    companion object {
+        internal const val VIDEO_MODE_AUTO = 0
+        internal const val VIDEO_MODE_DATA_SAVER = 1
+        internal const val VIDEO_MODE_HIGH = 2
+
+        internal fun shouldSyncVideoQuality(lastAppliedMode: Int, currentMode: Int): Boolean =
+            lastAppliedMode != currentMode
+
+        internal fun selectBestVideoTrackCandidate(
+            candidates: List<VideoTrackCandidate>,
+            videoMode: Int
+        ): VideoTrackCandidate? {
+            if (videoMode != VIDEO_MODE_DATA_SAVER && videoMode != VIDEO_MODE_HIGH) return null
+            if (candidates.isEmpty()) return null
+
+            val supported = candidates.filter { it.isSupported }
+            val pool = if (supported.isNotEmpty()) supported else candidates
+
+            val byBitrateThenResolution = compareBy<VideoTrackCandidate>(
+                { it.bitrate },
+                { it.width.toLong() * it.height.toLong() }
+            )
+            val withBitrate = pool.filter { it.bitrate > 0 }
+            if (withBitrate.isNotEmpty()) {
+                return if (videoMode == VIDEO_MODE_DATA_SAVER) {
+                    withBitrate.minWithOrNull(byBitrateThenResolution)
+                } else {
+                    withBitrate.maxWithOrNull(byBitrateThenResolution)
+                }
+            }
+
+            val withResolution = pool.filter { it.width > 0 && it.height > 0 }
+            if (withResolution.isNotEmpty()) {
+                return if (videoMode == VIDEO_MODE_DATA_SAVER) {
+                    withResolution.minByOrNull { it.width.toLong() * it.height.toLong() }
+                } else {
+                    withResolution.maxByOrNull { it.width.toLong() * it.height.toLong() }
+                }
+            }
+
+            return pool.firstOrNull()
         }
     }
 }

@@ -271,6 +271,7 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         pipController.cancelPendingDismissCheck()
         playbackController.resumeFromBackgroundIfNeeded()
+        playbackController.syncVideoQualityFromPrefs()
         PlayerEngine.configureDohFromPrefs(this)
         EpgManager.fetchEpgInBackground(this)
         channelAdapter?.notifyDataSetChanged()

@@ -18,6 +18,7 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import com.bluise.iptv.R
 import com.bluise.iptv.core.Channel
 import com.bluise.iptv.core.PlayerEngine
@@ -161,15 +162,20 @@ object TrackSyncDialog {
             groupList.add("Auto")
             groupIndexMap.add(-1)
             trackIndexMap.add(-1)
-            var isAuto = true
+            var hasVideoOverride = false
             val parameters = player.trackSelectionParameters
             for (i in 0 until tracks.groups.size) {
                 val group = tracks.groups[i]
                 if (group.type == trackType && parameters.overrides.containsKey(group.mediaTrackGroup)) {
-                    isAuto = false
+                    hasVideoOverride = true
                     break
                 }
             }
+            val isAuto = shouldHighlightAutoVideoOption(
+                hasVideoOverride = hasVideoOverride,
+                forceLowestBitrate = parameters.forceLowestBitrate,
+                forceHighestBitrate = parameters.forceHighestSupportedBitrate
+            )
             if (isAuto) selectedPosition = 0
             currentIndex++
         }
@@ -217,6 +223,7 @@ object TrackSyncDialog {
                         view.setOnClickListener {
                             runCatching {
                                 applyTrackSelection(
+                                    context,
                                     player,
                                     trackType,
                                     position,
@@ -238,6 +245,7 @@ object TrackSyncDialog {
             listView.setOnItemClickListener { _, _, position, _ ->
                 runCatching {
                     applyTrackSelection(
+                        context,
                         player,
                         trackType,
                         position,
@@ -253,6 +261,7 @@ object TrackSyncDialog {
     }
 
     private fun applyTrackSelection(
+        context: Context,
         player: ExoPlayer,
         trackType: Int,
         position: Int,
@@ -262,23 +271,36 @@ object TrackSyncDialog {
         onManualVideoOverride: (Boolean) -> Unit
     ) {
         val groupIndex = groupIndexMap[position]
-        val builder = player.trackSelectionParameters.buildUpon()
+        val selector = player.trackSelector as? DefaultTrackSelector
+        val builder = selector?.buildUponParameters()
+            ?: player.trackSelectionParameters.buildUpon()
         if (groupIndex == -1) {
-            if (trackType == C.TRACK_TYPE_VIDEO) onManualVideoOverride(false)
             builder.clearOverridesOfType(trackType)
             if (trackType == C.TRACK_TYPE_VIDEO) {
+                onManualVideoOverride(true)
+                builder.setForceLowestBitrate(false)
                 builder.setForceHighestSupportedBitrate(false)
+                if (builder is DefaultTrackSelector.Parameters.Builder) {
+                    builder.setViewportSizeToPhysicalDisplaySize(context, true)
+                }
             }
         } else {
-            if (trackType == C.TRACK_TYPE_VIDEO) onManualVideoOverride(true)
             val trackIndex = trackIndexMap[position]
             val group = tracks.groups[groupIndex].mediaTrackGroup
             builder.clearOverridesOfType(trackType)
             builder.setOverrideForType(TrackSelectionOverride(group, trackIndex))
             if (trackType == C.TRACK_TYPE_VIDEO) {
+                onManualVideoOverride(true)
+                builder.setForceLowestBitrate(false)
                 builder.setForceHighestSupportedBitrate(false)
             }
         }
         player.trackSelectionParameters = builder.build()
     }
+
+    internal fun shouldHighlightAutoVideoOption(
+        hasVideoOverride: Boolean,
+        forceLowestBitrate: Boolean,
+        forceHighestBitrate: Boolean
+    ): Boolean = !hasVideoOverride && !forceLowestBitrate && !forceHighestBitrate
 }
