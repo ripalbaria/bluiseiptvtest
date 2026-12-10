@@ -106,30 +106,6 @@ class SettingsActivity : AppCompatActivity() {
         layout.addView(radioGroup)
 
         // ==========================================
-        // AUTO FRAME RATE (TV SMOOTHNESS)
-        // ==========================================
-        addSectionSpacer(layout, 40)
-
-        val afrTitle = TextView(this).apply {
-            text = "Auto Frame Rate (Match TV Hz)"
-            textSize = 22f
-            setTextColor(Color.parseColor("#FF9800"))
-            gravity = Gravity.CENTER
-        }
-        layout.addView(afrTitle)
-
-        val afrGroup = RadioGroup(this).apply {
-            orientation = RadioGroup.VERTICAL
-            setPadding(0, 20, 0, 20)
-        }
-
-        val rbAfrOff = createRadio("Off (Default - Fast Channel Zapping)")
-        val rbAfrOn = createRadio("On (Match Content FPS - HDMI Switch on Change)")
-        afrGroup.addView(rbAfrOff)
-        afrGroup.addView(rbAfrOn)
-        layout.addView(afrGroup)
-
-        // ==========================================
         // EPG GUIDE URL
         // ==========================================
         addSectionSpacer(layout, 40)
@@ -260,9 +236,6 @@ class SettingsActivity : AppCompatActivity() {
             else -> rbAuto.isChecked = true
         }
 
-        val matchFrameRate = prefs.getBoolean(PlayerEngine.KEY_MATCH_FRAME_RATE, false)
-        if (matchFrameRate) rbAfrOn.isChecked = true else rbAfrOff.isChecked = true
-
         val initialEpgUrl = EpgManager.getConfiguredEpgUrl(this)
         etEpgUrl.setText(initialEpgUrl)
 
@@ -279,16 +252,13 @@ class SettingsActivity : AppCompatActivity() {
         if (isTvMode) {
             val focusableViews = listOf<View>(
                 rbAuto, rbLow, rbHigh,
-                rbAfrOff, rbAfrOn,
                 etEpgUrl, btnClearEpg,
                 rbDohOff, rbDohCloudflare, rbDohGoogle, rbDohAdguard,
                 btnSave, btnBackup, btnRestore
             )
 
-            rbHigh.nextFocusDownId = rbAfrOff.id
-            rbAfrOff.nextFocusUpId = rbHigh.id
-            rbAfrOn.nextFocusDownId = etEpgUrl.id
-            etEpgUrl.nextFocusUpId = rbAfrOn.id
+            rbHigh.nextFocusDownId = etEpgUrl.id
+            etEpgUrl.nextFocusUpId = rbHigh.id
             etEpgUrl.nextFocusDownId = btnClearEpg.id
             btnClearEpg.nextFocusUpId = etEpgUrl.id
             btnClearEpg.nextFocusDownId = rbDohOff.id
@@ -345,9 +315,6 @@ class SettingsActivity : AppCompatActivity() {
                 else -> 0
             }
 
-            val currentAfr = prefs.getBoolean(PlayerEngine.KEY_MATCH_FRAME_RATE, false)
-            val afrToSave = rbAfrOn.isChecked
-
             val currentDoh = prefs.getInt(PlayerEngine.KEY_DOH_MODE, PlayerEngine.DOH_OFF)
             val dohToSave = when {
                 rbDohCloudflare.isChecked -> PlayerEngine.DOH_CLOUDFLARE
@@ -363,10 +330,6 @@ class SettingsActivity : AppCompatActivity() {
             val editor = prefs.edit()
             if (currentMode != modeToSave) {
                 editor.putInt("video_mode", modeToSave)
-                hasChanges = true
-            }
-            if (currentAfr != afrToSave) {
-                editor.putBoolean(PlayerEngine.KEY_MATCH_FRAME_RATE, afrToSave)
                 hasChanges = true
             }
             if (currentDoh != dohToSave) {
