@@ -87,6 +87,7 @@ class PlayerEngine {
         const val PREFS_SETTINGS = "iptv_settings"
         const val PREFS_AUDIO_SYNC = "iptv_audio_sync"
         const val KEY_DOH_MODE = "doh_mode"
+        const val KEY_MATCH_FRAME_RATE = "match_frame_rate"
         const val DOH_OFF = 0
         const val DOH_CLOUDFLARE = 1
         const val DOH_GOOGLE = 2
@@ -477,6 +478,10 @@ class PlayerEngine {
             }
         }
 
+        fun isMatchFrameRateEnabled(context: Context): Boolean =
+            context.getSharedPreferences(PREFS_SETTINGS, Context.MODE_PRIVATE)
+                .getBoolean(KEY_MATCH_FRAME_RATE, false)
+
         fun getAudioSyncOffsetMs(): Long = audioSyncOffsetMs
 
         internal fun buildAudioSyncKey(channel: Channel): String {
@@ -563,6 +568,7 @@ class PlayerEngine {
                 .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
                 .setMediaCodecSelector(hardwareFirstCodecSelector)
                 .setEnableDecoderFallback(true)
+                .forceEnableMediaCodecAsynchronousQueueing()
 
             val trackSelector = DefaultTrackSelector(context).apply {
                 parameters = DefaultTrackSelector.Parameters.Builder(context)
@@ -586,6 +592,13 @@ class PlayerEngine {
                 .setTrackSelector(trackSelector)
                 .setLoadControl(loadControl)
                 .setBandwidthMeter(bandwidthMeter)
+                .setVideoChangeFrameRateStrategy(
+                    if (isMatchFrameRateEnabled(context)) {
+                        C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF
+                    } else {
+                        C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS
+                    }
+                )
                 .build()
                 .apply {
                     setAudioAttributes(

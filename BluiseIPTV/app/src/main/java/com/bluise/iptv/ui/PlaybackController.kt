@@ -8,12 +8,14 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.util.Log
+import android.view.Display
 import android.view.View
 import android.widget.TextView
 import android.widget.Toast
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AppCompatActivity
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
@@ -85,6 +87,67 @@ class PlaybackController(
                 candidatesToCompare.maxWithOrNull(comparator)
             }
         }
+
+        internal fun selectBestDisplayModeId(
+            videoFrameRate: Float,
+            currentMode: DisplayModeCandidate,
+            supportedModes: List<DisplayModeCandidate>
+        ): Int? {
+            if (videoFrameRate <= 1f) return null
+
+            val sameResolution = supportedModes.filter {
+                it.physicalWidth == currentMode.physicalWidth &&
+                    it.physicalHeight == currentMode.physicalHeight
+            }
+            if (sameResolution.size <= 1) return null
+
+            data class ScoredMode(
+                val modeId: Int,
+                val deltaPerFrame: Float,
+                val multiplier: Int,
+                val isCurrentMode: Boolean
+            )
+
+            val matches = sameResolution.mapNotNull { candidate ->
+                var bestMatch: ScoredMode? = null
+                for (multiplier in 1..5) {
+                    val delta = kotlin.math.abs((candidate.refreshRate / multiplier) - videoFrameRate)
+                    if (delta <= 0.1f) {
+                        val scored = ScoredMode(
+                            modeId = candidate.modeId,
+                            deltaPerFrame = delta,
+                            multiplier = multiplier,
+                            isCurrentMode = candidate.modeId == currentMode.modeId
+                        )
+                        if (bestMatch == null ||
+                            scored.deltaPerFrame + 0.0001f < bestMatch.deltaPerFrame ||
+                            (kotlin.math.abs(scored.deltaPerFrame - bestMatch.deltaPerFrame) <= 0.005f &&
+                                scored.multiplier < bestMatch.multiplier)
+                        ) {
+                            bestMatch = scored
+                        }
+                    }
+                }
+                bestMatch
+            }
+
+            if (matches.isEmpty()) return null
+
+            val best = matches.minWithOrNull(
+                Comparator { a, b ->
+                    when {
+                        kotlin.math.abs(a.deltaPerFrame - b.deltaPerFrame) > 0.005f ->
+                            a.deltaPerFrame.compareTo(b.deltaPerFrame)
+                        a.multiplier != b.multiplier ->
+                            a.multiplier.compareTo(b.multiplier)
+                        a.isCurrentMode != b.isCurrentMode ->
+                            if (a.isCurrentMode) -1 else 1
+                        else -> a.modeId.compareTo(b.modeId)
+                    }
+                }
+            )
+            return best?.modeId
+        }
     }
 
     var player: ExoPlayer? = null
@@ -149,6 +212,7 @@ class PlaybackController(
     }
 
     fun pauseForBackground() {
+        clearPreferredDisplayMode()
         val p = player ?: return
         if (p.playWhenReady || p.isPlaying) {
             pausedOnStop = true
@@ -167,6 +231,105 @@ class PlaybackController(
                 p.play()
                 onPlayStateChanged(isUiPlayButtonActive())
             }
+        }
+    }
+
+    fun syncFrameRateMatchingFromPrefs() {
+        val activePlayer = player ?: return
+        val enabled = PlayerEngine.isMatchFrameRateEnabled(activity)
+        applyFrameRateStrategy(activePlayer, enabled)
+        if (enabled) {
+            applyDisplayRefreshRate(activePlayer)
+        } else {
+            clearPreferredDisplayMode()
+        }
+    }
+
+    private fun applyFrameRateStrategy(activePlayer: ExoPlayer, matchFrameRateEnabled: Boolean) {
+        activePlayer.setVideoChangeFrameRateStrategy(
+            if (matchFrameRateEnabled) {
+                C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF
+            } else {
+                C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS
+            }
+        )
+    }
+
+    private fun applyDisplayRefreshRate(activePlayer: ExoPlayer) {
+        if (!PlayerEngine.isMatchFrameRateEnabled(activity) || activity.isInPictureInPictureMode) {
+            clearPreferredDisplayMode()
+            return
+        }
+
+        val frameRate = resolveActiveVideoFrameRate(activePlayer)
+        if (frameRate <= 1f) return
+
+        val display = currentActivityDisplay() ?: return
+        val activeMode = display.mode
+        val supported = display.supportedModes.map { mode ->
+            DisplayModeCandidate(
+                modeId = mode.modeId,
+                physicalWidth = mode.physicalWidth,
+                physicalHeight = mode.physicalHeight,
+                refreshRate = mode.refreshRate
+            )
+        }
+        val currentCandidate = DisplayModeCandidate(
+            modeId = activeMode.modeId,
+            physicalWidth = activeMode.physicalWidth,
+            physicalHeight = activeMode.physicalHeight,
+            refreshRate = activeMode.refreshRate
+        )
+        val bestModeId = selectBestDisplayModeId(frameRate, currentCandidate, supported) ?: return
+        setWindowPreferredDisplayModeId(bestModeId, currentCandidate.modeId)
+    }
+
+    private fun resolveActiveVideoFrameRate(activePlayer: ExoPlayer): Float {
+        val directRate = activePlayer.videoFormat?.frameRate ?: Format.NO_VALUE.toFloat()
+        if (directRate > 1f) return directRate
+
+        for (group in activePlayer.currentTracks.groups) {
+            if (group.type == C.TRACK_TYPE_VIDEO) {
+                for (i in 0 until group.length) {
+                    if (group.isTrackSelected(i)) {
+                        val rate = group.getTrackFormat(i).frameRate
+                        if (rate > 1f) return rate
+                    }
+                }
+            }
+        }
+        return Format.NO_VALUE.toFloat()
+    }
+
+    private fun currentActivityDisplay(): Display? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            activity.display
+        } else {
+            @Suppress("DEPRECATION")
+            activity.windowManager.defaultDisplay
+        }
+    }
+
+    private fun setWindowPreferredDisplayModeId(targetModeId: Int, currentDisplayModeId: Int) {
+        val window = activity.window ?: return
+        val params = window.attributes
+        val desiredModeId = if (targetModeId == currentDisplayModeId && params.preferredDisplayModeId == 0) {
+            0
+        } else {
+            targetModeId
+        }
+        if (params.preferredDisplayModeId != desiredModeId) {
+            params.preferredDisplayModeId = desiredModeId
+            window.attributes = params
+        }
+    }
+
+    private fun clearPreferredDisplayMode() {
+        val window = activity.window ?: return
+        val params = window.attributes
+        if (params.preferredDisplayModeId != 0) {
+            params.preferredDisplayModeId = 0
+            window.attributes = params
         }
     }
 
@@ -340,6 +503,7 @@ class PlaybackController(
             val videoMode = readVideoMode()
             lastAppliedVideoMode = videoMode
             applyVideoModeParameters(player!!, videoMode)
+            applyFrameRateStrategy(player!!, PlayerEngine.isMatchFrameRateEnabled(activity))
 
             PlayerEngine.playChannel(
                 context = activity,
@@ -389,6 +553,7 @@ class PlaybackController(
     }
 
     fun release() {
+        clearPreferredDisplayMode()
         wasPausedByUser = false
         pausedOnStop = false
         pendingFirstFrameHaptic = false
@@ -469,12 +634,14 @@ class PlaybackController(
                 if (events.contains(Player.EVENT_VIDEO_SIZE_CHANGED) ||
                     events.contains(Player.EVENT_TRACKS_CHANGED)
                 ) {
-                    val format = (eventPlayer as? ExoPlayer)?.videoFormat ?: return
+                    val exoPlayer = eventPlayer as? ExoPlayer ?: return
+                    val format = exoPlayer.videoFormat ?: return
                     var br = if (format.bitrate > 0) format.bitrate / 1000 else 0
                     if (br == 0) {
-                        br = resolveBitrateFromTracks(eventPlayer, format.id, format.width, format.height)
+                        br = resolveBitrateFromTracks(exoPlayer, format.id, format.width, format.height)
                     }
                     onBitrateUpdated("${format.width}x${format.height} | ${br}kbps")
+                    applyDisplayRefreshRate(exoPlayer)
                 }
             }
 
@@ -548,6 +715,13 @@ class PlaybackController(
             }
         }
     }
+
+    internal data class DisplayModeCandidate(
+        val modeId: Int,
+        val physicalWidth: Int,
+        val physicalHeight: Int,
+        val refreshRate: Float
+    )
 
     internal data class VideoTrackCandidate(
         val groupIndex: Int,
