@@ -50,6 +50,41 @@ class PlaybackController(
 
     companion object {
         private const val TAG = "PlaybackController"
+        internal const val VIDEO_MODE_AUTO = 0
+        internal const val VIDEO_MODE_DATA_SAVER = 1
+        internal const val VIDEO_MODE_HIGH = 2
+
+        internal fun shouldSyncVideoQuality(lastAppliedMode: Int, currentMode: Int): Boolean =
+            lastAppliedMode != currentMode
+
+        internal fun selectBestVideoTrackCandidate(
+            candidates: List<VideoTrackCandidate>,
+            videoMode: Int
+        ): VideoTrackCandidate? {
+            if (videoMode != VIDEO_MODE_DATA_SAVER && videoMode != VIDEO_MODE_HIGH) return null
+            if (candidates.isEmpty()) return null
+
+            val supported = candidates.filter { it.isSupported }
+            val pool = if (supported.isNotEmpty()) supported else candidates
+
+            val withBitrate = pool.filter { it.bitrate > 0 }
+            val candidatesToCompare = if (withBitrate.isNotEmpty()) {
+                withBitrate
+            } else {
+                pool.filter { it.width > 0 && it.height > 0 }
+            }
+            if (candidatesToCompare.isEmpty()) return pool.firstOrNull()
+
+            val comparator = compareBy<VideoTrackCandidate>(
+                { if (withBitrate.isNotEmpty()) it.bitrate else 0 },
+                { it.width.toLong() * it.height.toLong() }
+            )
+            return if (videoMode == VIDEO_MODE_DATA_SAVER) {
+                candidatesToCompare.minWithOrNull(comparator)
+            } else {
+                candidatesToCompare.maxWithOrNull(comparator)
+            }
+        }
     }
 
     var player: ExoPlayer? = null
@@ -522,48 +557,4 @@ class PlaybackController(
         val height: Int,
         val isSupported: Boolean
     )
-
-    companion object {
-        internal const val VIDEO_MODE_AUTO = 0
-        internal const val VIDEO_MODE_DATA_SAVER = 1
-        internal const val VIDEO_MODE_HIGH = 2
-
-        internal fun shouldSyncVideoQuality(lastAppliedMode: Int, currentMode: Int): Boolean =
-            lastAppliedMode != currentMode
-
-        internal fun selectBestVideoTrackCandidate(
-            candidates: List<VideoTrackCandidate>,
-            videoMode: Int
-        ): VideoTrackCandidate? {
-            if (videoMode != VIDEO_MODE_DATA_SAVER && videoMode != VIDEO_MODE_HIGH) return null
-            if (candidates.isEmpty()) return null
-
-            val supported = candidates.filter { it.isSupported }
-            val pool = if (supported.isNotEmpty()) supported else candidates
-
-            val byBitrateThenResolution = compareBy<VideoTrackCandidate>(
-                { it.bitrate },
-                { it.width.toLong() * it.height.toLong() }
-            )
-            val withBitrate = pool.filter { it.bitrate > 0 }
-            if (withBitrate.isNotEmpty()) {
-                return if (videoMode == VIDEO_MODE_DATA_SAVER) {
-                    withBitrate.minWithOrNull(byBitrateThenResolution)
-                } else {
-                    withBitrate.maxWithOrNull(byBitrateThenResolution)
-                }
-            }
-
-            val withResolution = pool.filter { it.width > 0 && it.height > 0 }
-            if (withResolution.isNotEmpty()) {
-                return if (videoMode == VIDEO_MODE_DATA_SAVER) {
-                    withResolution.minByOrNull { it.width.toLong() * it.height.toLong() }
-                } else {
-                    withResolution.maxByOrNull { it.width.toLong() * it.height.toLong() }
-                }
-            }
-
-            return pool.firstOrNull()
-        }
-    }
 }
