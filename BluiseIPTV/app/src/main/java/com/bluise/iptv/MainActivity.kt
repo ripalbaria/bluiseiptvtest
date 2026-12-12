@@ -1,5 +1,6 @@
 package com.bluise.iptv
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -25,6 +26,7 @@ import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
@@ -52,6 +54,7 @@ import com.bluise.iptv.ui.PlayerGestureController
 import com.bluise.iptv.ui.PlayerHudController
 import com.bluise.iptv.ui.PlaylistCategoryController
 import com.bluise.iptv.ui.TrackSyncDialog
+import com.bluise.iptv.ui.VoiceSearchController
 import java.util.concurrent.Executors
 
 @OptIn(UnstableApi::class)
@@ -69,6 +72,8 @@ class MainActivity : AppCompatActivity() {
     private var btnSettings: Button? = null
     private var btnShowAll: Button? = null
     private var btnShowGroups: Button? = null
+    private var searchContainer: LinearLayout? = null
+    private var btnVoiceSearch: ImageButton? = null
     private var searchBar: EditText? = null
 
     private var playlistAdapter: ArrayAdapter<String>? = null
@@ -92,6 +97,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var hudController: PlayerHudController
     private lateinit var playbackController: PlaybackController
     private lateinit var pipController: PipController
+    private var voiceSearchController: VoiceSearchController? = null
+
+    private val audioPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            voiceSearchController?.onAudioPermissionResult(granted)
+        }
 
     private val handler = Handler(Looper.getMainLooper())
     private var searchRunnable: Runnable? = null
@@ -280,6 +291,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
+        voiceSearchController?.stopListening()
         pipController.cancelPendingDismissCheck()
         playbackController.pauseForBackground()
     }
@@ -400,7 +412,8 @@ class MainActivity : AppCompatActivity() {
             onEnterPipUi = {
                 hudController.hideOverlaysForPip()
                 hideOverlayList()
-                searchBar?.visibility = View.GONE
+                voiceSearchController?.stopListening()
+                searchContainer?.visibility = View.GONE
                 channelListView?.visibility = View.GONE
                 playlistListView?.visibility = View.GONE
                 findViewById<View>(R.id.groupFilterBar)?.visibility = View.GONE
@@ -414,7 +427,7 @@ class MainActivity : AppCompatActivity() {
                     hudController.playerContainer?.layoutParams?.height =
                         (250 * resources.displayMetrics.density).toInt()
                     channelListView?.visibility = View.VISIBLE
-                    searchBar?.visibility = View.VISIBLE
+                    searchContainer?.visibility = View.VISIBLE
                     if (currentCategory == null) {
                         findViewById<View>(R.id.groupFilterBar)?.visibility = View.VISIBLE
                     }
@@ -464,6 +477,8 @@ class MainActivity : AppCompatActivity() {
         overlayChannelListView = findViewById(R.id.overlayChannelListView)
         btnShowAll = findViewById(R.id.btnShowAll)
         btnShowGroups = findViewById(R.id.btnShowGroups)
+        searchContainer = findViewById(R.id.searchContainer)
+        btnVoiceSearch = findViewById(R.id.btnVoiceSearch)
         searchBar = findViewById(R.id.searchBar)
 
         hudController.bind(
@@ -603,6 +618,32 @@ class MainActivity : AppCompatActivity() {
 
         setupPlaylistListView(btnAdd)
         setupSearchAndNavigation()
+        setupVoiceSearch()
+    }
+
+    private fun setupVoiceSearch() {
+        val mic = btnVoiceSearch ?: return
+        val input = searchBar ?: return
+        voiceSearchController = VoiceSearchController(
+            activity = this,
+            micButton = mic,
+            searchBar = input,
+            availableChannelNamesProvider = { allChannels.map { it.name } },
+            onRequestAudioPermission = {
+                audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            },
+            onVoiceQueryCommitted = { query ->
+                if (isGroupView) showAllChannels()
+                searchRunnable?.let { handler.removeCallbacks(it) }
+                filterChannels(query)
+                if (TvManager.isTvMode && channels.isNotEmpty()) {
+                    channelListView?.post {
+                        channelListView?.layoutManager?.findViewByPosition(0)?.requestFocus()
+                            ?: channelListView?.requestFocus()
+                    }
+                }
+            }
+        )
     }
 
     private fun setupPlaylistListView(btnAdd: Button?) {
@@ -699,6 +740,7 @@ class MainActivity : AppCompatActivity() {
                         flipper?.displayedChild = 0
                         supportActionBar?.hide()
                         showSystemUI()
+                        voiceSearchController?.stopListening()
                         searchBar?.setText("")
                         filterChannels("")
                         isShowingFavorites = false
@@ -872,7 +914,9 @@ class MainActivity : AppCompatActivity() {
             channels.addAll(allChannels)
         } else {
             for (ch in allChannels) {
-                if (ch.name.lowercase().contains(lower)) channels.add(ch)
+                if (VoiceSearchController.matchesChannelQuery(ch.name, query)) {
+                    channels.add(ch)
+                }
             }
         }
 
@@ -898,7 +942,7 @@ class MainActivity : AppCompatActivity() {
         if (isFullscreen) {
             params.height = (250 * resources.displayMetrics.density).toInt()
             channelListView?.visibility = View.VISIBLE
-            searchBar?.visibility = View.VISIBLE
+            searchContainer?.visibility = View.VISIBLE
             if (currentCategory == null) {
                 findViewById<View>(R.id.groupFilterBar)?.visibility = View.VISIBLE
             }
@@ -927,9 +971,10 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         } else {
+            voiceSearchController?.stopListening()
             params.height = ViewGroup.LayoutParams.MATCH_PARENT
             channelListView?.visibility = View.GONE
-            searchBar?.visibility = View.GONE
+            searchContainer?.visibility = View.GONE
             findViewById<View>(R.id.groupFilterBar)?.visibility = View.GONE
             playlistListView?.visibility = View.GONE
 
@@ -946,6 +991,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        voiceSearchController?.release()
         pipController.unregister()
         EpgManager.onEpgLoaded = null
         releasePlayer()
