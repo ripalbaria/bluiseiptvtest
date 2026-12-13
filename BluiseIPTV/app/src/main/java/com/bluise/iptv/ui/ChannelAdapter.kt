@@ -32,7 +32,9 @@ class ChannelAdapter(
 
     private val items = ArrayList<Channel>()
     private var channelNumberProvider: ((Channel) -> Int?)? = null
-    private val epgViewPool = RecyclerView.RecycledViewPool()
+    private val epgViewPool = RecyclerView.RecycledViewPool().apply {
+        setMaxRecycledViews(0, 45)
+    }
     private val timeFormat = SimpleDateFormat("hh:mm a", Locale.getDefault())
     private val dayFormat = SimpleDateFormat("dd MMM", Locale.getDefault())
     private val dayKeyFormat = SimpleDateFormat("yyyyMMdd", Locale.getDefault())
@@ -40,6 +42,7 @@ class ChannelAdapter(
         .placeholder(android.R.drawable.ic_menu_gallery)
         .error(android.R.drawable.ic_menu_gallery)
         .diskCacheStrategy(DiskCacheStrategy.ALL)
+        .dontAnimate()
         .override(120, 80)
 
     fun setChannelNumberProvider(provider: ((Channel) -> Int?)?) {
@@ -64,6 +67,11 @@ class ChannelAdapter(
         holder.bind(items[position])
     }
 
+    override fun onViewRecycled(holder: ChannelViewHolder) {
+        super.onViewRecycled(holder)
+        holder.clearPendingImage()
+    }
+
     inner class ChannelViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
         private val imgLogo: ImageView = itemView.findViewById(R.id.imgLogo)
         private val tvChannelName: TextView = itemView.findViewById(R.id.tvChannelName)
@@ -73,7 +81,12 @@ class ChannelAdapter(
 
         init {
             rvChannelEpg.layoutManager =
-                LinearLayoutManager(itemView.context, LinearLayoutManager.HORIZONTAL, false)
+                LinearLayoutManager(itemView.context, LinearLayoutManager.HORIZONTAL, false).apply {
+                    isItemPrefetchEnabled = true
+                    setInitialPrefetchItemCount(6)
+                    setRecycleChildrenOnDetach(true)
+                }
+            rvChannelEpg.setHasFixedSize(true)
             rvChannelEpg.setRecycledViewPool(epgViewPool)
             rvChannelEpg.adapter = epgAdapter
             rvChannelEpg.itemAnimator = null
@@ -87,10 +100,14 @@ class ChannelAdapter(
                 rvChannelEpg.isFocusable = false
                 itemView.setOnFocusChangeListener { _, hasFocus ->
                     itemView.setBackgroundColor(
-                        if (hasFocus) Color.parseColor("#888888") else Color.TRANSPARENT
+                        if (hasFocus) COLOR_ROW_FOCUSED else Color.TRANSPARENT
                     )
                 }
             }
+        }
+
+        fun clearPendingImage() {
+            Glide.with(itemView.context).clear(imgLogo)
         }
 
         fun bind(channel: Channel) {
@@ -108,6 +125,7 @@ class ChannelAdapter(
                     .apply(glideOptions)
                     .into(imgLogo)
             } else {
+                Glide.with(itemView.context).clear(imgLogo)
                 imgLogo.setImageResource(android.R.drawable.ic_menu_gallery)
             }
 
@@ -117,7 +135,7 @@ class ChannelAdapter(
                 tvgId = channel.tvgId,
                 channelName = channel.name,
                 catchupDays = if (allowCatchup) channel.catchupDays else 0,
-                maxUpcoming = 12,
+                maxUpcoming = if (isTvMode) 6 else 12,
                 nowMs = nowMs
             )
 
@@ -185,6 +203,21 @@ class ChannelAdapter(
             onLiveLongClick: (EpgProgram) -> Unit,
             onCardLongClick: () -> Unit
         ) {
+            this.onLiveOrFutureClick = onLiveOrFutureClick
+            this.onCatchupClick = onCatchupClick
+            this.onLiveLongClick = onLiveLongClick
+            this.onCardLongClick = onCardLongClick
+
+            val sameMinute = (this.nowMs / 60_000L) == (nowMs / 60_000L)
+            if (sameMinute &&
+                this.liveIndex == liveIndex &&
+                this.channelHasCatchup == channelHasCatchup &&
+                programs.isNotEmpty() &&
+                programs == newPrograms
+            ) {
+                return
+            }
+
             programs.clear()
             programs.addAll(newPrograms)
             this.liveIndex = liveIndex
@@ -192,10 +225,6 @@ class ChannelAdapter(
             this.nowMs = nowMs
             this.todayKey = dayKeyFormat.format(Date(nowMs))
             this.yesterdayKey = dayKeyFormat.format(Date(nowMs - 86_400_000L))
-            this.onLiveOrFutureClick = onLiveOrFutureClick
-            this.onCatchupClick = onCatchupClick
-            this.onLiveLongClick = onLiveLongClick
-            this.onCardLongClick = onCardLongClick
             notifyDataSetChanged()
         }
 
@@ -223,13 +252,11 @@ class ChannelAdapter(
             holder.isLiveItem = isLive
             holder.tvTitle.text = prog.title
             holder.tvTitle.setTextColor(
-                Color.parseColor(
-                    when {
-                        isLive -> "#D8D8D8"
-                        isPastCatchup -> "#D0D0D0"
-                        else -> "#B0B0B0"
-                    }
-                )
+                when {
+                    isLive -> COLOR_TITLE_LIVE
+                    isPastCatchup -> COLOR_TITLE_PAST
+                    else -> COLOR_TITLE_UPCOMING
+                }
             )
             holder.tvTitle.setTypeface(null, Typeface.NORMAL)
 
@@ -251,13 +278,11 @@ class ChannelAdapter(
                 else -> "${dayFormat.format(Date(prog.startMs))} · $timeRange"
             }
             holder.tvTime.setTextColor(
-                Color.parseColor(
-                    when {
-                        isLive -> "#AAAAAA"
-                        isPastCatchup -> "#8FA3A3"
-                        else -> "#888888"
-                    }
-                )
+                when {
+                    isLive -> COLOR_TIME_LIVE
+                    isPastCatchup -> COLOR_TIME_PAST
+                    else -> COLOR_TIME_UPCOMING
+                }
             )
 
             holder.itemView.setBackgroundResource(R.drawable.bg_epg_card_upcoming)
@@ -265,19 +290,19 @@ class ChannelAdapter(
             when {
                 isLive -> {
                     holder.tvBadge.text = "LIVE"
-                    holder.tvBadge.setTextColor(Color.parseColor("#B8922A"))
+                    holder.tvBadge.setTextColor(COLOR_BADGE_LIVE)
                     holder.tvBadge.setBackgroundResource(R.drawable.bg_epg_badge_next)
                     holder.tvBadge.visibility = View.VISIBLE
                 }
                 isPastCatchup -> {
                     holder.tvBadge.text = "↺ CATCHUP"
-                    holder.tvBadge.setTextColor(Color.parseColor("#4DB6AC"))
+                    holder.tvBadge.setTextColor(COLOR_BADGE_CATCHUP)
                     holder.tvBadge.setBackgroundResource(R.drawable.bg_epg_badge_next)
                     holder.tvBadge.visibility = View.VISIBLE
                 }
                 isNext -> {
                     holder.tvBadge.text = "NEXT"
-                    holder.tvBadge.setTextColor(Color.parseColor("#9E7F26"))
+                    holder.tvBadge.setTextColor(COLOR_BADGE_NEXT)
                     holder.tvBadge.setBackgroundResource(R.drawable.bg_epg_badge_next)
                     holder.tvBadge.visibility = View.VISIBLE
                 }
@@ -329,6 +354,19 @@ class ChannelAdapter(
             val tvTime: TextView = itemView.findViewById(R.id.tvEpgItemTime)
             val pbProgress: ProgressBar = itemView.findViewById(R.id.pbEpgItemProgress)
         }
+    }
+
+    companion object {
+        private val COLOR_ROW_FOCUSED = Color.parseColor("#888888")
+        private val COLOR_TITLE_LIVE = Color.parseColor("#D8D8D8")
+        private val COLOR_TITLE_PAST = Color.parseColor("#D0D0D0")
+        private val COLOR_TITLE_UPCOMING = Color.parseColor("#B0B0B0")
+        private val COLOR_TIME_LIVE = Color.parseColor("#AAAAAA")
+        private val COLOR_TIME_PAST = Color.parseColor("#8FA3A3")
+        private val COLOR_TIME_UPCOMING = Color.parseColor("#888888")
+        private val COLOR_BADGE_LIVE = Color.parseColor("#B8922A")
+        private val COLOR_BADGE_CATCHUP = Color.parseColor("#4DB6AC")
+        private val COLOR_BADGE_NEXT = Color.parseColor("#9E7F26")
     }
 }
 

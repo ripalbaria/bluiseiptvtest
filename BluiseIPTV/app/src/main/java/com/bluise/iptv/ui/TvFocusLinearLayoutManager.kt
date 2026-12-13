@@ -13,14 +13,19 @@ import androidx.recyclerview.widget.RecyclerView
 class TvFocusLinearLayoutManager(context: Context) :
     LinearLayoutManager(context, VERTICAL, false) {
 
+    init {
+        isItemPrefetchEnabled = true
+        initialPrefetchItemCount = 6
+    }
+
     override fun calculateExtraLayoutSpace(
         state: RecyclerView.State,
         extraLayoutSpace: IntArray
     ) {
-        // Keep only a compact offscreen lookahead so continuous D-pad holds bind the next row
-        // without pre-attaching an entire screen of rows above the top visible item.
+        // Keep zero extra pre-bind above and only ~1 row below so continuous D-pad holds
+        // bind smoothly without forcing offscreen heavy EPG rows on every scroll step.
         extraLayoutSpace[0] = EXTRA_ABOVE_PX
-        extraLayoutSpace[1] = maxOf(height / 2, EXTRA_BELOW_PX)
+        extraLayoutSpace[1] = EXTRA_BELOW_PX
     }
 
     override fun onInterceptFocusSearch(focused: View, direction: Int): View? {
@@ -53,8 +58,8 @@ class TvFocusLinearLayoutManager(context: Context) :
     }
 
     companion object {
-        private const val EXTRA_ABOVE_PX = 240
-        private const val EXTRA_BELOW_PX = 480
+        private const val EXTRA_ABOVE_PX = 0
+        private const val EXTRA_BELOW_PX = 180
         internal const val LEAVE_LIST_UP = -1
 
         internal fun resolveNextFocusPosition(

@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.text.Editable
 import android.text.InputType
@@ -68,6 +69,7 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val TAG = "MainActivity"
+        private const val CHANNEL_LIST_HOLD_STEP_MS = 40L
     }
 
     private var flipper: ViewFlipper? = null
@@ -109,6 +111,7 @@ class MainActivity : AppCompatActivity() {
     private var overlayFocusListener: View.OnLayoutChangeListener? = null
     private var channelListFocusListener: View.OnLayoutChangeListener? = null
     private var isOverlayFocusPending = false
+    private var lastChannelListHoldStepMs = 0L
 
     private lateinit var audioManager: AudioManager
     private lateinit var playlistController: PlaylistCategoryController
@@ -348,6 +351,19 @@ class MainActivity : AppCompatActivity() {
             hasTargetPlaylist = playlistController.hasAnyStreamPlaylist()
         ) ?: false
         if (handledByNumberZapper) return true
+
+        if (!isFullscreen &&
+            flipper?.displayedChild == 1 &&
+            event.action == KeyEvent.ACTION_DOWN &&
+            (event.keyCode == KeyEvent.KEYCODE_DPAD_UP || event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN) &&
+            channelListView?.hasFocus() == true
+        ) {
+            val now = SystemClock.uptimeMillis()
+            if (event.repeatCount > 0 && now - lastChannelListHoldStepMs < CHANNEL_LIST_HOLD_STEP_MS) {
+                return true
+            }
+            lastChannelListHoldStepMs = now
+        }
 
         if (isFullscreen && event.action == KeyEvent.ACTION_DOWN) {
             val isControlsVisible = hudController.isControlsVisible()
@@ -668,9 +684,10 @@ class MainActivity : AppCompatActivity() {
         )
 
         channelListView?.layoutManager = TvFocusLinearLayoutManager(this)
+        channelListView?.setHasFixedSize(true)
         channelListView?.itemAnimator = null
-        channelListView?.setItemViewCacheSize(16)
         overlayChannelListView?.layoutManager = LinearLayoutManager(this)
+        overlayChannelListView?.setHasFixedSize(true)
         overlayChannelListView?.itemAnimator = null
 
         val onChannelLongClick: (Channel) -> Unit = { ch ->
