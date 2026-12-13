@@ -17,9 +17,10 @@ class TvFocusLinearLayoutManager(context: Context) :
         state: RecyclerView.State,
         extraLayoutSpace: IntArray
     ) {
-        val reserve = maxOf(height, MIN_EXTRA_LAYOUT_PX)
-        extraLayoutSpace[0] = reserve
-        extraLayoutSpace[1] = reserve
+        // Keep only a compact offscreen lookahead so continuous D-pad holds bind the next row
+        // without pre-attaching an entire screen of rows above the top visible item.
+        extraLayoutSpace[0] = EXTRA_ABOVE_PX
+        extraLayoutSpace[1] = maxOf(height / 2, EXTRA_BELOW_PX)
     }
 
     override fun onInterceptFocusSearch(focused: View, direction: Int): View? {
@@ -52,7 +53,8 @@ class TvFocusLinearLayoutManager(context: Context) :
     }
 
     companion object {
-        private const val MIN_EXTRA_LAYOUT_PX = 600
+        private const val EXTRA_ABOVE_PX = 240
+        private const val EXTRA_BELOW_PX = 480
         internal const val LEAVE_LIST_UP = -1
 
         internal fun resolveNextFocusPosition(

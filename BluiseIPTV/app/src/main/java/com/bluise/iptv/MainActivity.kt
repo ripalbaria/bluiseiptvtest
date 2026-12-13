@@ -103,8 +103,12 @@ class MainActivity : AppCompatActivity() {
     private var channelNumberListMode = false
     private var isNumberedFullscreenSession = false
     private var numberedEntryWasHomeScreen = false
+    private var numberedEntryListFocusPos = -1
     private val numberedFullscreenChannels = ArrayList<Channel>()
     private val numberedChannelSources = IdentityHashMap<Channel, String>()
+    private var overlayFocusListener: View.OnLayoutChangeListener? = null
+    private var channelListFocusListener: View.OnLayoutChangeListener? = null
+    private var isOverlayFocusPending = false
 
     private lateinit var audioManager: AudioManager
     private lateinit var playlistController: PlaylistCategoryController
@@ -359,6 +363,11 @@ class MainActivity : AppCompatActivity() {
                         hideOverlayList()
                         return true
                     }
+                    KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        if (isOverlayFocusPending && event.repeatCount > 0) {
+                            return true
+                        }
+                    }
                 }
                 return super.dispatchKeyEvent(event)
             }
@@ -424,27 +433,102 @@ class MainActivity : AppCompatActivity() {
         }
         overlayChannelListView?.visibility = View.VISIBLE
 
-        val currentIndex = findChannelIndex(activeList, playbackController.currentPlayingChannel)
         if (activeList.isNotEmpty()) {
-            val lm = overlayChannelListView?.layoutManager as? LinearLayoutManager
-            lm?.scrollToPositionWithOffset(currentIndex, 0)
-            overlayChannelListView?.post {
-                val listHeight = overlayChannelListView?.height ?: 0
-                val middleOffset = if (currentIndex >= 2 && listHeight > 0) listHeight / 3 else 0
-                if (middleOffset > 0) {
-                    lm?.scrollToPositionWithOffset(currentIndex, middleOffset)
-                }
-                overlayChannelListView?.post {
-                    lm?.findViewByPosition(currentIndex)?.requestFocus()
-                        ?: overlayChannelListView?.requestFocus()
-                }
-            }
+            val currentIndex = findChannelIndex(activeList, playbackController.currentPlayingChannel)
+            isOverlayFocusPending = true
+            focusRecyclerViewPosition(
+                rv = overlayChannelListView,
+                targetPos = currentIndex,
+                scrollToTop = true,
+                isOverlay = true
+            )
         } else {
+            isOverlayFocusPending = false
             overlayChannelListView?.requestFocus()
         }
 
         handler.removeCallbacks(hideOverlayRunnable)
         handler.postDelayed(hideOverlayRunnable, 7000)
+    }
+
+    private fun focusRecyclerViewPosition(
+        rv: RecyclerView?,
+        targetPos: Int,
+        scrollToTop: Boolean,
+        isOverlay: Boolean = false
+    ) {
+        if (rv == null) {
+            if (isOverlay) isOverlayFocusPending = false
+            return
+        }
+        val previousListener = if (isOverlay) overlayFocusListener else channelListFocusListener
+        previousListener?.let { rv.removeOnLayoutChangeListener(it) }
+        if (isOverlay) overlayFocusListener = null else channelListFocusListener = null
+
+        val lm = rv.layoutManager as? LinearLayoutManager
+        val itemCount = rv.adapter?.itemCount ?: 0
+        if (lm == null || itemCount <= 0) {
+            if (isOverlay) isOverlayFocusPending = false
+            rv.requestFocus()
+            return
+        }
+
+        val clampedPos = targetPos.coerceIn(0, itemCount - 1)
+        fun scrollTargetIntoView() {
+            if (scrollToTop) {
+                lm.scrollToPositionWithOffset(clampedPos, 0)
+            } else {
+                lm.scrollToPosition(clampedPos)
+            }
+        }
+
+        fun requestRowFocus(): Boolean {
+            val row = lm.findViewByPosition(clampedPos) ?: return false
+            if (isOverlay) isOverlayFocusPending = false
+            return row.requestFocus()
+        }
+
+        fun postFocusWithRetry() {
+            rv.post {
+                if (!requestRowFocus()) {
+                    scrollTargetIntoView()
+                    rv.post {
+                        requestRowFocus()
+                        if (isOverlay) isOverlayFocusPending = false
+                    }
+                }
+            }
+        }
+
+        rv.clearFocus()
+        rv.stopScroll()
+        if (scrollToTop || lm.findViewByPosition(clampedPos) == null) {
+            scrollTargetIntoView()
+        }
+
+        if (!rv.isLayoutRequested && rv.isLaidOut && rv.visibility == View.VISIBLE) {
+            postFocusWithRetry()
+            return
+        }
+
+        lateinit var listener: View.OnLayoutChangeListener
+        listener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            rv.removeOnLayoutChangeListener(listener)
+            if (isOverlay) {
+                if (overlayFocusListener === listener) overlayFocusListener = null
+            } else {
+                if (channelListFocusListener === listener) channelListFocusListener = null
+            }
+            if (!rv.isComputingLayout && requestRowFocus()) return@OnLayoutChangeListener
+            postFocusWithRetry()
+        }
+        if (isOverlay) overlayFocusListener = listener else channelListFocusListener = listener
+        rv.addOnLayoutChangeListener(listener)
+    }
+
+    private fun findFocusedListPosition(rv: RecyclerView?): Int {
+        val focused = rv?.focusedChild ?: return -1
+        return (rv.layoutManager as? LinearLayoutManager)?.getPosition(focused) ?: -1
     }
 
     private fun findChannelIndex(list: List<Channel>, target: Channel?): Int {
@@ -456,6 +540,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun hideOverlayList() {
+        overlayFocusListener?.let { overlayChannelListView?.removeOnLayoutChangeListener(it) }
+        overlayFocusListener = null
+        isOverlayFocusPending = false
+        overlayChannelListView?.clearFocus()
+        overlayChannelListView?.stopScroll()
         overlayChannelListView?.visibility = View.GONE
         handler.removeCallbacks(hideOverlayRunnable)
     }
@@ -581,9 +670,8 @@ class MainActivity : AppCompatActivity() {
         channelListView?.layoutManager = TvFocusLinearLayoutManager(this)
         channelListView?.itemAnimator = null
         channelListView?.setItemViewCacheSize(16)
-        overlayChannelListView?.layoutManager = TvFocusLinearLayoutManager(this)
+        overlayChannelListView?.layoutManager = LinearLayoutManager(this)
         overlayChannelListView?.itemAnimator = null
-        overlayChannelListView?.setItemViewCacheSize(12)
 
         val onChannelLongClick: (Channel) -> Unit = { ch ->
             val activeCat = currentCategory
@@ -790,6 +878,7 @@ class MainActivity : AppCompatActivity() {
         if (!isNumberedFullscreenSession) return
         isNumberedFullscreenSession = false
         numberedEntryWasHomeScreen = false
+        numberedEntryListFocusPos = -1
         numberedFullscreenChannels.clear()
         numberedChannelSources.clear()
         updateAdapterNumberProviders()
@@ -841,9 +930,14 @@ class MainActivity : AppCompatActivity() {
     private fun playResolvedNumberedChannel(playlistName: String, target: Channel) {
         voiceSearchController?.stopListening()
 
-        // Preserve Option B entry origin across back-to-back 0-9 channel hops.
+        // Preserve Option B entry origin and list focus across back-to-back 0-9 channel hops.
         if (!isNumberedFullscreenSession) {
             numberedEntryWasHomeScreen = (flipper?.displayedChild != 1)
+            numberedEntryListFocusPos = if (!numberedEntryWasHomeScreen) {
+                findFocusedListPosition(channelListView)
+            } else {
+                -1
+            }
         }
         val resolvedTarget = populateNumberedFullscreenLineup(playlistName, target)
         isNumberedFullscreenSession = true
@@ -1351,12 +1445,16 @@ class MainActivity : AppCompatActivity() {
         if (isFullscreen) {
             val wasNumberedSession = isNumberedFullscreenSession
             val backToHomeFromNumbered = wasNumberedSession && numberedEntryWasHomeScreen
+            val restoreListFocusPos = numberedEntryListFocusPos
+            val currentChannel = playbackController.currentPlayingChannel
 
             if (wasNumberedSession) {
                 exitNumberedFullscreenSession()
             }
 
             params.height = (250 * resources.displayMetrics.density).toInt()
+            channelListView?.clearFocus()
+            channelListView?.stopScroll()
             channelListView?.visibility = View.VISIBLE
             searchContainer?.visibility = View.VISIBLE
             if (currentCategory == null) {
@@ -1384,25 +1482,32 @@ class MainActivity : AppCompatActivity() {
                 container.visibility = View.GONE
             }
 
-            val currentChannel = playbackController.currentPlayingChannel
             if (flipper?.displayedChild == 1 && (TvManager.isTvMode || (!wasNumberedSession && currentChannel != null))) {
-                channelListView?.post {
-                    val lm = channelListView?.layoutManager as? LinearLayoutManager
-                    if (!wasNumberedSession && currentChannel != null) {
-                        val scrollPos = channels.indexOf(currentChannel).coerceAtLeast(0)
-                        lm?.scrollToPositionWithOffset(scrollPos, 0)
-                    }
-                    if (TvManager.isTvMode) {
-                        if (channelListView?.requestFocus() != true) {
-                            val firstVisible = lm?.findFirstVisibleItemPosition()?.coerceAtLeast(0) ?: 0
-                            lm?.findViewByPosition(firstVisible)?.requestFocus()
-                        }
-                    }
+                val lm = channelListView?.layoutManager as? LinearLayoutManager
+                val targetPos = when {
+                    !wasNumberedSession && !isGroupView && currentChannel != null ->
+                        findChannelIndex(channels, currentChannel)
+                    restoreListFocusPos >= 0 -> restoreListFocusPos
+                    else -> lm?.findFirstCompletelyVisibleItemPosition()?.takeIf { it >= 0 }
+                        ?: lm?.findFirstVisibleItemPosition()?.coerceAtLeast(0)
+                        ?: 0
+                }
+                if (TvManager.isTvMode) {
+                    focusRecyclerViewPosition(
+                        rv = channelListView,
+                        targetPos = targetPos,
+                        scrollToTop = !wasNumberedSession && !isGroupView && currentChannel != null,
+                        isOverlay = false
+                    )
+                } else if (!wasNumberedSession && !isGroupView && currentChannel != null) {
+                    lm?.scrollToPositionWithOffset(targetPos, 0)
                 }
             }
             return
         } else {
             voiceSearchController?.stopListening()
+            channelListFocusListener?.let { channelListView?.removeOnLayoutChangeListener(it) }
+            channelListFocusListener = null
             params.height = ViewGroup.LayoutParams.MATCH_PARENT
             channelListView?.visibility = View.GONE
             searchContainer?.visibility = View.GONE
