@@ -355,6 +355,7 @@ class GroupFolderAdapter(
         view.setPadding(30, 30, 30, 30)
         if (isTvMode) {
             view.isFocusable = true
+            view.isFocusableInTouchMode = false
             view.setBackgroundColor(Color.TRANSPARENT)
             view.setOnFocusChangeListener { _, hasFocus ->
                 view.setBackgroundColor(

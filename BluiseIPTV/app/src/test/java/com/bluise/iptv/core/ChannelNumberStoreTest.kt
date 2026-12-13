@@ -4,6 +4,7 @@ import android.view.KeyEvent
 import android.view.View
 import android.widget.EditText
 import com.bluise.iptv.ui.RemoteNumberZapper
+import com.bluise.iptv.ui.TvFocusLinearLayoutManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -17,38 +18,70 @@ class ChannelNumberStoreTest {
         Channel(name = name, url = url, group = "All", tvgId = tvgId)
 
     @Test
-    fun isTargetPlaylist_matchesExactCaseSensitiveJioRemoteOnly() {
-        assertTrue(ChannelNumberStore.isTargetPlaylist("jio_remote"))
-        assertFalse(ChannelNumberStore.isTargetPlaylist("jio"))
-        assertFalse(ChannelNumberStore.isTargetPlaylist("JIO_REMOTE"))
-        assertFalse(ChannelNumberStore.isTargetPlaylist("Jio_Remote"))
-        assertFalse(ChannelNumberStore.isTargetPlaylist("jio_remote "))
-        assertFalse(ChannelNumberStore.isTargetPlaylist("jiotvmobile_catchup"))
-        assertFalse(ChannelNumberStore.isTargetPlaylist(""))
-        assertFalse(ChannelNumberStore.isTargetPlaylist(null))
+    fun scopedMultiPlaylistKeys_preventCrossPlaylistNameCollisionsAndPreserveLegacy() {
+        val map = LinkedHashMap<String, Int>()
+        val sonyJio = ch("Sony SAB HD", tvgId = "100")
+        val sonyAirtel = ch("Sony SAB HD", tvgId = "100")
+
+        // Simulate existing 2-part legacy entry from initial jio_remote release
+        map[ChannelNumberStore.buildChannelKey(sonyJio, null)] = 1
+
+        // Legacy key resolves for jio_remote, but does NOT leak to airtel
+        assertEquals(1, ChannelNumberStore.getNumber(sonyJio, map, "jio_remote"))
+        assertNull(ChannelNumberStore.getNumber(sonyAirtel, map, "airtel"))
+
+        // Assign #51 specifically to Sony SAB HD in airtel: both co-exist safely
+        ChannelNumberStore.assignNumberInMap(map, sonyAirtel, 51, "airtel")
+        assertEquals(1, ChannelNumberStore.getNumber(sonyJio, map, "jio_remote"))
+        assertEquals(51, ChannelNumberStore.getNumber(sonyAirtel, map, "airtel"))
     }
 
     @Test
-    fun assignNumberInMap_preventsDuplicateCollisionsAndValidatesRange() {
+    fun assignNumberInMap_enforcesGlobalUniquenessAcrossAllPlaylistsAndRange() {
         val map = LinkedHashMap<String, Int>()
-        val sony = ch("Sony MAX HD", tvgId = "100")
-        val zee = ch("Zee Cinema", tvgId = "200")
+        val jioChannel = ch("Sony MAX HD", tvgId = "100")
+        val movieChannel = ch("Dhoom (2004)", tvgId = "200")
 
-        assertNull(ChannelNumberStore.assignNumberInMap(map, sony, 101))
-        assertEquals(101, ChannelNumberStore.getNumber(sony, map))
+        assertNull(ChannelNumberStore.assignNumberInMap(map, jioChannel, 101, "jio"))
+        assertEquals(101, ChannelNumberStore.getNumber(jioChannel, map, "jio"))
 
-        val replaced = ChannelNumberStore.assignNumberInMap(map, zee, 101)
-        assertEquals(ChannelNumberStore.buildChannelKey(sony), replaced)
-        assertNull(ChannelNumberStore.getNumber(sony, map))
-        assertEquals(101, ChannelNumberStore.getNumber(zee, map))
+        // Reassigning #101 to another playlist clears the previous owner globally
+        val replaced = ChannelNumberStore.assignNumberInMap(map, movieChannel, 101, "movies")
+        assertEquals(ChannelNumberStore.buildChannelKey(jioChannel, "jio"), replaced)
+        assertNull(ChannelNumberStore.getNumber(jioChannel, map, "jio"))
+        assertEquals(101, ChannelNumberStore.getNumber(movieChannel, map, "movies"))
 
         for (invalid in listOf(0, -5, 10000)) {
             try {
-                ChannelNumberStore.assignNumberInMap(map, sony, invalid)
+                ChannelNumberStore.assignNumberInMap(map, jioChannel, invalid, "jio")
                 fail("Expected IllegalArgumentException for $invalid")
             } catch (_: IllegalArgumentException) {
             }
         }
+    }
+
+    @Test
+    fun findChannelAcrossPlaylists_resolvesRightPlaylistAndChannel() {
+        val map = LinkedHashMap<String, Int>()
+        val aastha = ch("Aastha", tvgId = "300", url = "https://jio/aastha")
+        val airtelMax = ch("Sony MAX HD", tvgId = "100", url = "https://airtel/max")
+        val tarak = ch("TMKOC", tvgId = "900", url = "https://tarak/ep1")
+
+        ChannelNumberStore.assignNumberInMap(map, aastha, 1, "jio")
+        ChannelNumberStore.assignNumberInMap(map, airtelMax, 51, "airtel")
+        ChannelNumberStore.assignNumberInMap(map, tarak, 200, "tarak")
+
+        val playlists = mapOf(
+            "jio" to listOf(aastha),
+            "airtel" to listOf(airtelMax),
+            "tarak" to listOf(tarak)
+        )
+        val order = listOf("jio", "airtel", "tarak")
+
+        assertEquals("jio" to aastha, ChannelNumberStore.findChannelAcrossPlaylists(1, order, playlists, map))
+        assertEquals("airtel" to airtelMax, ChannelNumberStore.findChannelAcrossPlaylists(51, order, playlists, map))
+        assertEquals("tarak" to tarak, ChannelNumberStore.findChannelAcrossPlaylists(200, order, playlists, map))
+        assertNull(ChannelNumberStore.findChannelAcrossPlaylists(999, order, playlists, map))
     }
 
     @Test
@@ -57,12 +90,12 @@ class ChannelNumberStoreTest {
         val original = ch("Aastha", tvgId = "300000", url = "https://cdn.jio.com/aastha?token=old")
         val refreshed = ch("Aastha", tvgId = "300000", url = "https://cdn.jio.com/aastha?token=new")
 
-        ChannelNumberStore.assignNumberInMap(map, original, 1)
-        assertEquals(1, ChannelNumberStore.getNumber(refreshed, map))
+        ChannelNumberStore.assignNumberInMap(map, original, 1, "jio")
+        assertEquals(1, ChannelNumberStore.getNumber(refreshed, map, "jio"))
 
-        assertTrue(ChannelNumberStore.clearNumberInMap(map, refreshed))
-        assertNull(ChannelNumberStore.getNumber(refreshed, map))
-        assertFalse(ChannelNumberStore.clearNumberInMap(map, refreshed))
+        assertTrue(ChannelNumberStore.clearNumberInMap(map, refreshed, "jio"))
+        assertNull(ChannelNumberStore.getNumber(refreshed, map, "jio"))
+        assertFalse(ChannelNumberStore.clearNumberInMap(map, refreshed, "jio"))
     }
 
     @Test
@@ -74,26 +107,43 @@ class ChannelNumberStoreTest {
         val c4 = ch("Zee Cinema", tvgId = "4")
         val c5 = ch("Aastha", tvgId = "5")
 
-        ChannelNumberStore.assignNumberInMap(map, c2, 10)
-        ChannelNumberStore.assignNumberInMap(map, c4, 2)
-        ChannelNumberStore.assignNumberInMap(map, c5, 1)
+        ChannelNumberStore.assignNumberInMap(map, c2, 10, "airtel")
+        ChannelNumberStore.assignNumberInMap(map, c4, 2, "airtel")
+        ChannelNumberStore.assignNumberInMap(map, c5, 1, "airtel")
 
-        val sorted = ChannelNumberStore.sortChannelsWithNumbersFirst(listOf(c1, c2, c3, c4, c5), map)
+        val sorted = ChannelNumberStore.sortChannelsWithNumbersFirst(listOf(c1, c2, c3, c4, c5), map, "airtel")
         assertEquals(listOf(c5, c4, c2, c1, c3), sorted)
-        assertEquals(c2, ChannelNumberStore.findChannelByNumber(10, sorted, map))
-        assertNull(ChannelNumberStore.findChannelByNumber(99, sorted, map))
-        assertNull(ChannelNumberStore.findChannelByNumber(0, sorted, map))
+        assertEquals(c2, ChannelNumberStore.findChannelByNumber(10, sorted, map, "airtel"))
+        assertNull(ChannelNumberStore.findChannelByNumber(99, sorted, map, "airtel"))
+        assertNull(ChannelNumberStore.findChannelByNumber(0, sorted, map, "airtel"))
     }
 
     @Test
     fun backupRoundTrip_preservesChannelNumberIntValues() {
         val map = LinkedHashMap<String, Int>()
         val sony = ch("Sony MAX HD", tvgId = "100")
-        ChannelNumberStore.assignNumberInMap(map, sony, 101)
+        ChannelNumberStore.assignNumberInMap(map, sony, 101, "airtel")
 
         val json = BackupHelper.mapToBackupJson(map)
         val restored = BackupHelper.jsonToTypedValues(json, defaultIntToLong = false)
-        assertEquals(101, restored[ChannelNumberStore.buildChannelKey(sony)])
+        assertEquals(101, restored[ChannelNumberStore.buildChannelKey(sony, "airtel")])
+    }
+
+    @Test
+    fun tvFocusLinearLayoutManager_clampsBottomAndMovesDeterministically() {
+        assertEquals(1, TvFocusLinearLayoutManager.resolveNextFocusPosition(0, View.FOCUS_DOWN, 5))
+        assertEquals(4, TvFocusLinearLayoutManager.resolveNextFocusPosition(3, View.FOCUS_DOWN, 5))
+        assertEquals(4, TvFocusLinearLayoutManager.resolveNextFocusPosition(4, View.FOCUS_DOWN, 5))
+
+        assertEquals(3, TvFocusLinearLayoutManager.resolveNextFocusPosition(4, View.FOCUS_UP, 5))
+        assertEquals(
+            TvFocusLinearLayoutManager.LEAVE_LIST_UP,
+            TvFocusLinearLayoutManager.resolveNextFocusPosition(0, View.FOCUS_UP, 5)
+        )
+        assertEquals(
+            TvFocusLinearLayoutManager.LEAVE_LIST_UP,
+            TvFocusLinearLayoutManager.resolveNextFocusPosition(0, View.FOCUS_DOWN, 0)
+        )
     }
 
     @Test

@@ -4,22 +4,25 @@ import android.content.Context
 import java.util.Locale
 
 /**
- * Manages user-assigned remote channel numbers exclusively for the exact case-sensitive
- * "jio_remote" playlist, persisted independently of dynamic stream URLs.
+ * Manages globally unique user-assigned remote channel numbers (1..9999) across all
+ * playlists, persisted independently of dynamic stream URLs.
  */
 object ChannelNumberStore {
 
-    const val TARGET_PLAYLIST_NAME = "jio_remote"
+    const val LEGACY_TARGET_PLAYLIST_NAME = "jio_remote"
     const val PREFS_CHANNEL_NUMBERS = "iptv_channel_numbers"
     const val MIN_CHANNEL_NUMBER = 1
     const val MAX_CHANNEL_NUMBER = 9999
 
-    fun isTargetPlaylist(playlistName: String?): Boolean = playlistName == TARGET_PLAYLIST_NAME
-
-    fun buildChannelKey(channel: Channel): String {
+    fun buildChannelKey(channel: Channel, playlistName: String? = null): String {
+        val cleanPlaylist = playlistName?.trim().orEmpty()
         val cleanTvgId = channel.tvgId?.trim()?.lowercase(Locale.ROOT).orEmpty()
         val cleanName = channel.name.trim().lowercase(Locale.ROOT)
-        return "$cleanTvgId|$cleanName"
+        return if (cleanPlaylist.isNotEmpty()) {
+            "$cleanPlaylist|$cleanTvgId|$cleanName"
+        } else {
+            "$cleanTvgId|$cleanName"
+        }
     }
 
     fun loadNumbers(context: Context): MutableMap<String, Int> {
@@ -34,33 +37,56 @@ object ChannelNumberStore {
         return result
     }
 
-    fun getNumber(channel: Channel, numbersMap: Map<String, Int>): Int? {
-        val exact = numbersMap[buildChannelKey(channel)]
-        if (exact != null && exact in MIN_CHANNEL_NUMBER..MAX_CHANNEL_NUMBER) return exact
+    fun getNumber(
+        channel: Channel,
+        numbersMap: Map<String, Int>,
+        playlistName: String? = null
+    ): Int? {
+        val cleanPlaylist = playlistName?.trim().orEmpty()
+        val cleanName = channel.name.trim().lowercase(Locale.ROOT)
 
-        val nameOnlyKey = "|${channel.name.trim().lowercase(Locale.ROOT)}"
-        val fallback = numbersMap[nameOnlyKey]
-        return if (fallback != null && fallback in MIN_CHANNEL_NUMBER..MAX_CHANNEL_NUMBER) {
-            fallback
-        } else {
-            null
+        if (cleanPlaylist.isNotEmpty()) {
+            val exactScoped = numbersMap[buildChannelKey(channel, cleanPlaylist)]
+            if (exactScoped != null && exactScoped in MIN_CHANNEL_NUMBER..MAX_CHANNEL_NUMBER) {
+                return exactScoped
+            }
+            val scopedNameOnly = numbersMap["$cleanPlaylist||$cleanName"]
+            if (scopedNameOnly != null && scopedNameOnly in MIN_CHANNEL_NUMBER..MAX_CHANNEL_NUMBER) {
+                return scopedNameOnly
+            }
         }
+
+        if (cleanPlaylist.isEmpty() || cleanPlaylist == LEGACY_TARGET_PLAYLIST_NAME) {
+            val legacyExact = numbersMap[buildChannelKey(channel, null)]
+            if (legacyExact != null && legacyExact in MIN_CHANNEL_NUMBER..MAX_CHANNEL_NUMBER) {
+                return legacyExact
+            }
+            val legacyNameOnly = numbersMap["|$cleanName"]
+            if (legacyNameOnly != null && legacyNameOnly in MIN_CHANNEL_NUMBER..MAX_CHANNEL_NUMBER) {
+                return legacyNameOnly
+            }
+        }
+
+        return null
     }
 
     /**
-     * Assigns [number] (1..9999) to [channel], clearing that number from any previous owner
-     * so every active number maps to at most one channel. Returns the previously mapped key if
-     * reassigned.
+     * Assigns [number] (1..9999) to [channel] inside [playlistName], clearing that number from
+     * any previous owner across all playlists so every active number maps to at most one channel.
      */
     fun assignNumberInMap(
         numbersMap: MutableMap<String, Int>,
         channel: Channel,
-        number: Int
+        number: Int,
+        playlistName: String? = null
     ): String? {
         require(number in MIN_CHANNEL_NUMBER..MAX_CHANNEL_NUMBER) {
             "Channel number must be between $MIN_CHANNEL_NUMBER and $MAX_CHANNEL_NUMBER"
         }
-        val targetKey = buildChannelKey(channel)
+        val cleanPlaylist = playlistName?.trim().orEmpty()
+        val cleanName = channel.name.trim().lowercase(Locale.ROOT)
+        val targetKey = buildChannelKey(channel, cleanPlaylist.ifEmpty { null })
+
         var previousOwnerKey: String? = null
         val iterator = numbersMap.entries.iterator()
         while (iterator.hasNext()) {
@@ -70,31 +96,62 @@ object ChannelNumberStore {
                 iterator.remove()
             }
         }
-        // Clean legacy empty-tvgId key if this channel now has a tvgId key
-        val nameOnlyKey = "|${channel.name.trim().lowercase(Locale.ROOT)}"
-        if (nameOnlyKey != targetKey) {
-            numbersMap.remove(nameOnlyKey)
+
+        if (cleanPlaylist.isNotEmpty()) {
+            val scopedFallback = "$cleanPlaylist||$cleanName"
+            if (scopedFallback != targetKey) numbersMap.remove(scopedFallback)
+            if (cleanPlaylist == LEGACY_TARGET_PLAYLIST_NAME) {
+                numbersMap.remove(buildChannelKey(channel, null))
+                numbersMap.remove("|$cleanName")
+            }
+        } else {
+            val legacyFallback = "|$cleanName"
+            if (legacyFallback != targetKey) numbersMap.remove(legacyFallback)
         }
+
         numbersMap[targetKey] = number
         return previousOwnerKey
     }
 
-    fun clearNumberInMap(numbersMap: MutableMap<String, Int>, channel: Channel): Boolean {
-        val removedPrimary = numbersMap.remove(buildChannelKey(channel)) != null
-        val removedFallback = numbersMap.remove("|${channel.name.trim().lowercase(Locale.ROOT)}") != null
-        return removedPrimary || removedFallback
+    fun clearNumberInMap(
+        numbersMap: MutableMap<String, Int>,
+        channel: Channel,
+        playlistName: String? = null
+    ): Boolean {
+        val cleanPlaylist = playlistName?.trim().orEmpty()
+        val cleanName = channel.name.trim().lowercase(Locale.ROOT)
+        var removed = false
+
+        if (cleanPlaylist.isNotEmpty()) {
+            if (numbersMap.remove(buildChannelKey(channel, cleanPlaylist)) != null) removed = true
+            if (numbersMap.remove("$cleanPlaylist||$cleanName") != null) removed = true
+        }
+        if (cleanPlaylist.isEmpty() || cleanPlaylist == LEGACY_TARGET_PLAYLIST_NAME) {
+            if (numbersMap.remove(buildChannelKey(channel, null)) != null) removed = true
+            if (numbersMap.remove("|$cleanName") != null) removed = true
+        }
+        return removed
     }
 
-    fun assignNumber(context: Context, channel: Channel, number: Int): String? {
+    fun assignNumber(
+        context: Context,
+        channel: Channel,
+        number: Int,
+        playlistName: String? = null
+    ): String? {
         val map = loadNumbers(context)
-        val replaced = assignNumberInMap(map, channel, number)
+        val replaced = assignNumberInMap(map, channel, number, playlistName)
         saveNumbers(context, map)
         return replaced
     }
 
-    fun clearNumber(context: Context, channel: Channel): Boolean {
+    fun clearNumber(
+        context: Context,
+        channel: Channel,
+        playlistName: String? = null
+    ): Boolean {
         val map = loadNumbers(context)
-        val removed = clearNumberInMap(map, channel)
+        val removed = clearNumberInMap(map, channel, playlistName)
         if (removed) saveNumbers(context, map)
         return removed
     }
@@ -113,22 +170,44 @@ object ChannelNumberStore {
     fun findChannelByNumber(
         number: Int,
         channels: List<Channel>,
-        numbersMap: Map<String, Int>
+        numbersMap: Map<String, Int>,
+        playlistName: String? = null
     ): Channel? {
         if (number !in MIN_CHANNEL_NUMBER..MAX_CHANNEL_NUMBER) return null
-        return channels.firstOrNull { getNumber(it, numbersMap) == number }
+        return channels.firstOrNull { getNumber(it, numbersMap, playlistName) == number }
+    }
+
+    fun findChannelAcrossPlaylists(
+        number: Int,
+        orderedPlaylistNames: List<String>,
+        playlistChannelsMap: Map<String, List<Channel>>,
+        numbersMap: Map<String, Int>
+    ): Pair<String, Channel>? {
+        if (number !in MIN_CHANNEL_NUMBER..MAX_CHANNEL_NUMBER) return null
+        for (playlistName in orderedPlaylistNames) {
+            val list = playlistChannelsMap[playlistName] ?: continue
+            val match = findChannelByNumber(number, list, numbersMap, playlistName)
+            if (match != null) return playlistName to match
+        }
+        for ((playlistName, list) in playlistChannelsMap) {
+            if (playlistName in orderedPlaylistNames) continue
+            val match = findChannelByNumber(number, list, numbersMap, playlistName)
+            if (match != null) return playlistName to match
+        }
+        return null
     }
 
     fun sortChannelsWithNumbersFirst(
         channels: List<Channel>,
-        numbersMap: Map<String, Int>
+        numbersMap: Map<String, Int>,
+        playlistName: String? = null
     ): List<Channel> {
         if (channels.isEmpty() || numbersMap.isEmpty()) return channels.toList()
 
         val assigned = ArrayList<Pair<Int, Channel>>()
         val unassigned = ArrayList<Channel>()
         for (ch in channels) {
-            val num = getNumber(ch, numbersMap)
+            val num = getNumber(ch, numbersMap, playlistName)
             if (num != null) {
                 assigned.add(num to ch)
             } else {

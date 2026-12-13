@@ -58,6 +58,7 @@ import com.bluise.iptv.ui.PlayerHudController
 import com.bluise.iptv.ui.PlaylistCategoryController
 import com.bluise.iptv.ui.RemoteNumberZapper
 import com.bluise.iptv.ui.TrackSyncDialog
+import com.bluise.iptv.ui.TvFocusLinearLayoutManager
 import com.bluise.iptv.ui.VoiceSearchController
 import java.util.concurrent.Executors
 
@@ -97,7 +98,7 @@ class MainActivity : AppCompatActivity() {
     private var isProcessing = false
     private var activePlaylistName: String? = null
     private var pendingJumpChannelNumber: Int? = null
-    private val jioRemoteNumbers = LinkedHashMap<String, Int>()
+    private val channelNumbersMap = LinkedHashMap<String, Int>()
 
     private lateinit var audioManager: AudioManager
     private lateinit var playlistController: PlaylistCategoryController
@@ -228,8 +229,8 @@ class MainActivity : AppCompatActivity() {
 
             PlayerEngine.configureDohFromPrefs(this)
             playlistController.loadSavedState()
-            jioRemoteNumbers.clear()
-            jioRemoteNumbers.putAll(ChannelNumberStore.loadNumbers(this))
+            channelNumbersMap.clear()
+            channelNumbersMap.putAll(ChannelNumberStore.loadNumbers(this))
 
             setupUI()
             updatePlayerMargins(false)
@@ -241,13 +242,18 @@ class MainActivity : AppCompatActivity() {
                 val pendingNum = pendingJumpChannelNumber
                 if (pendingNum != null) {
                     pendingJumpChannelNumber = null
-                    val cachedJio = playlistController.jioRemoteChannels
-                    if (cachedJio.isNotEmpty()) {
-                        playResolvedJioRemoteNumber(pendingNum, cachedJio)
+                    val match = ChannelNumberStore.findChannelAcrossPlaylists(
+                        number = pendingNum,
+                        orderedPlaylistNames = playlistController.getOrderedPlaylistNames(),
+                        playlistChannelsMap = playlistController.playlistChannelsCache,
+                        numbersMap = channelNumbersMap
+                    )
+                    if (match != null) {
+                        playResolvedNumberedChannel(match.first, match.second)
                     } else {
                         Toast.makeText(
                             this@MainActivity,
-                            "Playlist 'jio_remote' is empty or failed",
+                            "Channel $pendingNum not assigned",
                             Toast.LENGTH_SHORT
                         ).show()
                     }
@@ -325,7 +331,7 @@ class MainActivity : AppCompatActivity() {
             event = event,
             focusedView = currentFocus,
             isInPip = pipController.isInPictureInPictureMode(),
-            hasTargetPlaylist = playlistController.hasExactPlaylist(ChannelNumberStore.TARGET_PLAYLIST_NAME)
+            hasTargetPlaylist = playlistController.hasAnyStreamPlaylist()
         ) ?: false
         if (handledByNumberZapper) return true
 
@@ -546,19 +552,19 @@ class MainActivity : AppCompatActivity() {
             }
         )
 
-        channelListView?.layoutManager = LinearLayoutManager(this)
+        channelListView?.layoutManager = TvFocusLinearLayoutManager(this)
         channelListView?.itemAnimator = null
-        overlayChannelListView?.layoutManager = LinearLayoutManager(this)
+        channelListView?.setItemViewCacheSize(16)
+        overlayChannelListView?.layoutManager = TvFocusLinearLayoutManager(this)
         overlayChannelListView?.itemAnimator = null
+        overlayChannelListView?.setItemViewCacheSize(12)
 
         val onChannelLongClick: (Channel) -> Unit = { ch ->
             val activeCat = currentCategory
             if (activeCat != null) {
                 playlistController.showCategoryOptions(activeCat, ch) { openCategory(it) }
-            } else if (ChannelNumberStore.isTargetPlaylist(activePlaylistName)) {
-                showJioRemoteChannelOptions(ch)
             } else {
-                playlistController.showAddToCategoryDialog(ch)
+                showPlaylistChannelOptions(ch)
             }
         }
 
@@ -597,9 +603,10 @@ class MainActivity : AppCompatActivity() {
 
         if (TvManager.isTvMode) {
             playlistListView?.isFocusable = true
-            channelListView?.isFocusable = true
+            channelListView?.isFocusable = false
+            channelListView?.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
             playlistListView?.itemsCanFocus = true
-            overlayChannelListView?.isFocusable = true
+            overlayChannelListView?.isFocusable = false
             overlayChannelListView?.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
             btnShowAll?.isFocusable = true
             btnShowGroups?.isFocusable = true
@@ -662,21 +669,25 @@ class MainActivity : AppCompatActivity() {
             activity = this,
             handler = handler,
             previewChannelNameProvider = { number ->
-                ChannelNumberStore.findChannelByNumber(
+                ChannelNumberStore.findChannelAcrossPlaylists(
                     number = number,
-                    channels = playlistController.jioRemoteChannels,
-                    numbersMap = jioRemoteNumbers
-                )?.name
+                    orderedPlaylistNames = playlistController.getOrderedPlaylistNames(),
+                    playlistChannelsMap = playlistController.playlistChannelsCache,
+                    numbersMap = channelNumbersMap
+                )?.second?.name
             },
             onCommitNumber = { number ->
-                launchJioRemoteChannelByNumber(number)
+                launchChannelByNumber(number)
             }
         )
     }
 
     private fun applyChannelNumberDisplayMode(enabled: Boolean) {
         val provider: ((Channel) -> Int?)? = if (enabled) {
-            { ch -> ChannelNumberStore.getNumber(ch, jioRemoteNumbers) }
+            { ch ->
+                val pl = activePlaylistName ?: playlistController.channelSourceMap[ch.url]
+                ChannelNumberStore.getNumber(ch, channelNumbersMap, pl)
+            }
         } else {
             null
         }
@@ -684,50 +695,53 @@ class MainActivity : AppCompatActivity() {
         overlayAdapter?.setChannelNumberProvider(provider)
     }
 
-    private fun launchJioRemoteChannelByNumber(number: Int) {
-        val url = playlistController.findPlaylistUrlByExactName(ChannelNumberStore.TARGET_PLAYLIST_NAME)
-        if (url == null) {
-            Toast.makeText(this, "Playlist 'jio_remote' not found", Toast.LENGTH_SHORT).show()
+    private fun launchChannelByNumber(number: Int) {
+        if (!playlistController.hasAnyStreamPlaylist()) {
+            Toast.makeText(this, "No playlist added", Toast.LENGTH_SHORT).show()
             return
         }
 
-        val cached = playlistController.jioRemoteChannels
-        if (cached.isEmpty()) {
-            pendingJumpChannelNumber = number
-            if (playlistController.isReloadingPlaylists()) {
-                Toast.makeText(this, "Loading jio_remote...", Toast.LENGTH_SHORT).show()
-            } else {
-                Toast.makeText(this, "Loading jio_remote...", Toast.LENGTH_SHORT).show()
-                playlistController.loadSinglePlaylist(url) { parsed ->
-                    playlistController.updateJioRemoteCacheIfMatches(
-                        ChannelNumberStore.TARGET_PLAYLIST_NAME,
-                        parsed
-                    )
-                    val pending = pendingJumpChannelNumber
-                    pendingJumpChannelNumber = null
-                    if (pending != null && parsed.isNotEmpty()) {
-                        playResolvedJioRemoteNumber(pending, parsed)
-                    } else if (parsed.isEmpty()) {
-                        Toast.makeText(this, "jio_remote playlist failed to load", Toast.LENGTH_SHORT).show()
-                    }
-                }
+        val cachedMatch = ChannelNumberStore.findChannelAcrossPlaylists(
+            number = number,
+            orderedPlaylistNames = playlistController.getOrderedPlaylistNames(),
+            playlistChannelsMap = playlistController.playlistChannelsCache,
+            numbersMap = channelNumbersMap
+        )
+        if (cachedMatch != null) {
+            pendingJumpChannelNumber = null
+            playResolvedNumberedChannel(cachedMatch.first, cachedMatch.second)
+            return
+        }
+
+        val currentPl = activePlaylistName
+        if (!currentPl.isNullOrBlank() && allChannels.isNotEmpty()) {
+            val activeMatch = ChannelNumberStore.findChannelByNumber(
+                number = number,
+                channels = allChannels,
+                numbersMap = channelNumbersMap,
+                playlistName = currentPl
+            )
+            if (activeMatch != null) {
+                pendingJumpChannelNumber = null
+                playResolvedNumberedChannel(currentPl, activeMatch)
+                return
             }
+        }
+
+        if (playlistController.isReloadingPlaylists()) {
+            pendingJumpChannelNumber = number
+            Toast.makeText(this, "Loading playlists...", Toast.LENGTH_SHORT).show()
             return
         }
 
-        pendingJumpChannelNumber = null
-        playResolvedJioRemoteNumber(number, cached)
+        Toast.makeText(this, "Channel $number not assigned", Toast.LENGTH_SHORT).show()
     }
 
-    private fun playResolvedJioRemoteNumber(number: Int, rawJioChannels: List<Channel>) {
-        val target = ChannelNumberStore.findChannelByNumber(number, rawJioChannels, jioRemoteNumbers)
-        if (target == null) {
-            Toast.makeText(this, "Channel $number not assigned", Toast.LENGTH_SHORT).show()
-            return
-        }
+    private fun playResolvedNumberedChannel(playlistName: String, target: Channel) {
+        val rawChannels = playlistController.getChannelsForPlaylist(playlistName).ifEmpty { allChannels.toList() }
 
         voiceSearchController?.stopListening()
-        activePlaylistName = ChannelNumberStore.TARGET_PLAYLIST_NAME
+        activePlaylistName = playlistName
         currentCategory = null
         isShowingFavorites = false
         isGroupView = false
@@ -735,7 +749,9 @@ class MainActivity : AppCompatActivity() {
 
         applyChannelNumberDisplayMode(true)
         allChannels.clear()
-        allChannels.addAll(ChannelNumberStore.sortChannelsWithNumbersFirst(rawJioChannels, jioRemoteNumbers))
+        allChannels.addAll(
+            ChannelNumberStore.sortChannelsWithNumbersFirst(rawChannels, channelNumbersMap, playlistName)
+        )
         if (!searchBar?.text.isNullOrEmpty()) {
             searchBar?.setText("")
         }
@@ -752,8 +768,9 @@ class MainActivity : AppCompatActivity() {
         playbackController.playChannel(target)
     }
 
-    private fun showJioRemoteChannelOptions(channel: Channel) {
-        val currentNum = ChannelNumberStore.getNumber(channel, jioRemoteNumbers)
+    private fun showPlaylistChannelOptions(channel: Channel) {
+        val playlistName = activePlaylistName
+        val currentNum = ChannelNumberStore.getNumber(channel, channelNumbersMap, playlistName)
         val options = if (currentNum != null) {
             arrayOf("Change Channel Number ($currentNum)", "Clear Channel Number", "Add to Category")
         } else {
@@ -765,13 +782,13 @@ class MainActivity : AppCompatActivity() {
             .setItems(options) { _, which ->
                 if (currentNum != null) {
                     when (which) {
-                        0 -> showSetChannelNumberDialog(channel, currentNum)
-                        1 -> clearJioRemoteChannelNumber(channel)
+                        0 -> showSetChannelNumberDialog(channel, currentNum, playlistName)
+                        1 -> clearChannelNumber(channel, playlistName)
                         2 -> playlistController.showAddToCategoryDialog(channel)
                     }
                 } else {
                     when (which) {
-                        0 -> showSetChannelNumberDialog(channel, null)
+                        0 -> showSetChannelNumberDialog(channel, null, playlistName)
                         1 -> playlistController.showAddToCategoryDialog(channel)
                     }
                 }
@@ -779,7 +796,11 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun showSetChannelNumberDialog(channel: Channel, existingNumber: Int?) {
+    private fun showSetChannelNumberDialog(
+        channel: Channel,
+        existingNumber: Int?,
+        playlistName: String?
+    ) {
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(50, 24, 50, 10)
@@ -808,10 +829,11 @@ class MainActivity : AppCompatActivity() {
                     ).show()
                     return@setPositiveButton
                 }
-                val replacedKey = ChannelNumberStore.assignNumber(this, channel, num)
-                jioRemoteNumbers.clear()
-                jioRemoteNumbers.putAll(ChannelNumberStore.loadNumbers(this))
-                refreshJioRemoteDisplayOrder()
+                val prevPosition = channels.indexOf(channel).coerceAtLeast(0)
+                val replacedKey = ChannelNumberStore.assignNumber(this, channel, num, playlistName)
+                channelNumbersMap.clear()
+                channelNumbersMap.putAll(ChannelNumberStore.loadNumbers(this))
+                refreshPlaylistDisplayOrder(prevPosition)
                 val note = if (replacedKey != null) " (reassigned from previous channel)" else ""
                 Toast.makeText(this, "Assigned #$num to ${channel.name}$note", Toast.LENGTH_SHORT).show()
             }
@@ -819,31 +841,50 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun clearJioRemoteChannelNumber(channel: Channel) {
-        if (ChannelNumberStore.clearNumber(this, channel)) {
-            jioRemoteNumbers.clear()
-            jioRemoteNumbers.putAll(ChannelNumberStore.loadNumbers(this))
-            refreshJioRemoteDisplayOrder()
+    private fun clearChannelNumber(channel: Channel, playlistName: String?) {
+        val prevPosition = channels.indexOf(channel).coerceAtLeast(0)
+        if (ChannelNumberStore.clearNumber(this, channel, playlistName)) {
+            channelNumbersMap.clear()
+            channelNumbersMap.putAll(ChannelNumberStore.loadNumbers(this))
+            refreshPlaylistDisplayOrder(prevPosition)
             Toast.makeText(this, "Cleared channel number", Toast.LENGTH_SHORT).show()
         }
     }
 
-    private fun refreshJioRemoteDisplayOrder() {
-        val base = playlistController.jioRemoteChannels.ifEmpty { allChannels.toList() }
-        val sorted = ChannelNumberStore.sortChannelsWithNumbersFirst(base, jioRemoteNumbers)
+    private fun refreshPlaylistDisplayOrder(keepFocusPosition: Int = 0) {
+        val base = playlistController.getChannelsForPlaylist(activePlaylistName)
+            .ifEmpty { allChannels.toList() }
+        val sorted = ChannelNumberStore.sortChannelsWithNumbersFirst(
+            base,
+            channelNumbersMap,
+            activePlaylistName
+        )
         allChannels.clear()
         allChannels.addAll(sorted)
         if (!isGroupView) {
             filterChannels(searchBar?.text?.toString().orEmpty())
+            if (TvManager.isTvMode && channels.isNotEmpty()) {
+                val targetPos = keepFocusPosition.coerceIn(0, channels.lastIndex)
+                channelListView?.post {
+                    val lm = channelListView?.layoutManager as? LinearLayoutManager
+                    lm?.scrollToPosition(targetPos)
+                    channelListView?.post {
+                        lm?.findViewByPosition(targetPos)?.requestFocus()
+                            ?: channelListView?.requestFocus()
+                    }
+                }
+            }
         }
     }
 
-    private fun refreshJioRemoteCacheIfNeeded() {
-        if (!playlistController.hasExactPlaylist(ChannelNumberStore.TARGET_PLAYLIST_NAME)) return
-        if (playlistController.jioRemoteChannels.isNotEmpty()) return
-        val url = playlistController.findPlaylistUrlByExactName(ChannelNumberStore.TARGET_PLAYLIST_NAME) ?: return
-        playlistController.loadSinglePlaylist(url) { parsed ->
-            playlistController.updateJioRemoteCacheIfMatches(ChannelNumberStore.TARGET_PLAYLIST_NAME, parsed)
+    private fun refreshPlaylistCacheIfNeeded() {
+        for (name in playlistController.getOrderedPlaylistNames()) {
+            if (playlistController.getChannelsForPlaylist(name).isNotEmpty()) continue
+            val url = playlistController.findPlaylistUrlByName(name) ?: continue
+            if (url.startsWith("app://")) continue
+            playlistController.loadSinglePlaylist(url) { parsed ->
+                playlistController.updatePlaylistCache(name, parsed)
+            }
         }
     }
 
@@ -902,7 +943,7 @@ class MainActivity : AppCompatActivity() {
                             if (realIndex != -1) {
                                 playlistController.showPlaylistOptions(realIndex) {
                                     playlistAdapter?.notifyDataSetChanged()
-                                    refreshJioRemoteCacheIfNeeded()
+                                    refreshPlaylistCacheIfNeeded()
                                 }
                             }
                             true
@@ -920,7 +961,7 @@ class MainActivity : AppCompatActivity() {
                 onBrowseFile = { filePickerLauncher.launch(arrayOf("*/*")) },
                 onSaved = {
                     playlistAdapter?.notifyDataSetChanged()
-                    refreshJioRemoteCacheIfNeeded()
+                    refreshPlaylistCacheIfNeeded()
                 }
             )
         }
@@ -937,7 +978,7 @@ class MainActivity : AppCompatActivity() {
             if (realIndex != -1) {
                 playlistController.showPlaylistOptions(realIndex) {
                     playlistAdapter?.notifyDataSetChanged()
-                    refreshJioRemoteCacheIfNeeded()
+                    refreshPlaylistCacheIfNeeded()
                 }
             }
             true
@@ -1046,6 +1087,12 @@ class MainActivity : AppCompatActivity() {
         syncChannelAdapters()
         channelListView?.adapter = channelAdapter
         (channelListView?.layoutManager as? LinearLayoutManager)?.scrollToPositionWithOffset(0, 0)
+        if (TvManager.isTvMode && channels.isNotEmpty()) {
+            channelListView?.post {
+                channelListView?.layoutManager?.findViewByPosition(0)?.requestFocus()
+                    ?: channelListView?.requestFocus()
+            }
+        }
     }
 
     private fun openCategory(catName: String) {
@@ -1129,19 +1176,18 @@ class MainActivity : AppCompatActivity() {
                 activePlaylistName = playlistName
                 currentCategory = null
                 isShowingFavorites = false
-                playlistController.updateJioRemoteCacheIfMatches(playlistName, newChannels)
+                playlistController.updatePlaylistCache(playlistName, newChannels)
 
-                val useNumbers = ChannelNumberStore.isTargetPlaylist(playlistName)
-                applyChannelNumberDisplayMode(useNumbers)
+                applyChannelNumberDisplayMode(true)
 
                 allChannels.clear()
-                if (useNumbers) {
-                    allChannels.addAll(
-                        ChannelNumberStore.sortChannelsWithNumbersFirst(newChannels, jioRemoteNumbers)
+                allChannels.addAll(
+                    ChannelNumberStore.sortChannelsWithNumbersFirst(
+                        newChannels,
+                        channelNumbersMap,
+                        playlistName
                     )
-                } else {
-                    allChannels.addAll(newChannels)
-                }
+                )
 
                 showAllChannels()
                 flipper?.displayedChild = 1
@@ -1161,14 +1207,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun filterChannels(query: String) {
         val lower = query.lowercase()
+        val groupFilter = currentGroupFilter
         channels.clear()
-        if (lower.isEmpty()) {
-            channels.addAll(allChannels)
-        } else {
-            for (ch in allChannels) {
-                if (VoiceSearchController.matchesChannelQuery(ch.name, query)) {
-                    channels.add(ch)
-                }
+        for (ch in allChannels) {
+            if (groupFilter != null && ch.group != groupFilter) continue
+            if (lower.isEmpty() || VoiceSearchController.matchesChannelQuery(ch.name, query)) {
+                channels.add(ch)
             }
         }
 

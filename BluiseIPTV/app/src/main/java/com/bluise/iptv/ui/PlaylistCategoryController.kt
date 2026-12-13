@@ -33,7 +33,7 @@ class PlaylistCategoryController(
     val channelSourceMap = HashMap<String, String>()
 
     @Volatile
-    var jioRemoteChannels: List<Channel> = emptyList()
+    var playlistChannelsCache: Map<String, List<Channel>> = emptyMap()
         private set
 
     val categoryMaps = linkedMapOf(
@@ -118,24 +118,38 @@ class PlaylistCategoryController(
     fun syncDisplayList() {
         displayPlaylists.clear()
         displayPlaylists.addAll(playlists)
-        if (!hasExactPlaylist(ChannelNumberStore.TARGET_PLAYLIST_NAME)) {
-            jioRemoteChannels = emptyList()
-        }
+        val activeNames = playlists.map { it.substringBefore("|") }.toSet()
+        playlistChannelsCache = playlistChannelsCache.filterKeys { it in activeNames }
     }
 
-    fun hasExactPlaylist(exactName: String): Boolean =
-        playlists.any { it.substringBefore("|") == exactName }
+    fun getOrderedPlaylistNames(): List<String> =
+        playlists.map { it.substringBefore("|") }.filter { it.isNotEmpty() }.distinct()
 
-    fun findPlaylistUrlByExactName(exactName: String): String? =
-        playlists.firstOrNull { it.substringBefore("|") == exactName }
+    fun hasAnyStreamPlaylist(): Boolean =
+        playlists.any { !it.substringAfter("|", "").startsWith("app://") && it.isNotBlank() }
+
+    fun findPlaylistUrlByName(name: String): String? =
+        playlists.firstOrNull { it.substringBefore("|") == name }
             ?.substringAfter("|", "")
             ?.takeIf { it.isNotBlank() }
 
     fun isReloadingPlaylists(): Boolean = isReloading.get()
 
-    fun updateJioRemoteCacheIfMatches(playlistName: String?, parsed: List<Channel>) {
-        if (ChannelNumberStore.isTargetPlaylist(playlistName)) {
-            jioRemoteChannels = parsed.toList()
+    fun getChannelsForPlaylist(playlistName: String?): List<Channel> {
+        if (playlistName.isNullOrBlank()) return emptyList()
+        return playlistChannelsCache[playlistName].orEmpty()
+    }
+
+    fun updatePlaylistCache(playlistName: String?, parsed: List<Channel>) {
+        val cleanName = playlistName?.trim().orEmpty()
+        if (cleanName.isEmpty()) return
+        val updated = LinkedHashMap(playlistChannelsCache)
+        updated[cleanName] = parsed.toList()
+        playlistChannelsCache = updated
+        parsed.forEach { ch ->
+            if (ch.url.isNotEmpty()) {
+                channelSourceMap[ch.url] = cleanName
+            }
         }
     }
 
@@ -182,7 +196,7 @@ class PlaylistCategoryController(
         val latch = CountDownLatch(playlistSnapshot.size)
         val tempAllChannels = ArrayList<Channel>()
         val tempSourceMap = HashMap<String, String>()
-        var tempJioRemote: List<Channel> = emptyList()
+        val tempByPlaylist = LinkedHashMap<String, ArrayList<Channel>>()
         val isStaleOrInterrupted: () -> Boolean = {
             !reloadGuard.isCurrent(generation) || Thread.currentThread().isInterrupted
         }
@@ -200,8 +214,8 @@ class PlaylistCategoryController(
                     synchronized(tempAllChannels) {
                         if (isStaleOrInterrupted()) return@synchronized
                         tempAllChannels.addAll(parsed)
-                        if (ChannelNumberStore.isTargetPlaylist(playlistName)) {
-                            tempJioRemote = parsed.toList()
+                        if (playlistName.isNotEmpty() && !urlStr.startsWith("app://")) {
+                            tempByPlaylist.getOrPut(playlistName) { ArrayList() }.addAll(parsed)
                         }
                         parsed.forEach { ch ->
                             if (ch.url.isNotEmpty()) {
@@ -231,7 +245,7 @@ class PlaylistCategoryController(
                         masterChannels.addAll(tempAllChannels)
                         channelSourceMap.clear()
                         channelSourceMap.putAll(tempSourceMap)
-                        jioRemoteChannels = tempJioRemote
+                        playlistChannelsCache = tempByPlaylist.mapValues { it.value.toList() }
                         onComplete()
                     }
                 }
@@ -450,8 +464,10 @@ class PlaylistCategoryController(
             .setPositiveButton("Update") { _, _ ->
                 val newUrl = input.text.toString().trim()
                 if (newUrl.isNotEmpty()) {
-                    if (ChannelNumberStore.isTargetPlaylist(currentName)) {
-                        jioRemoteChannels = emptyList()
+                    if (currentName.isNotEmpty()) {
+                        val updated = LinkedHashMap(playlistChannelsCache)
+                        updated.remove(currentName)
+                        playlistChannelsCache = updated
                     }
                     playlists[p] = "$currentName|$newUrl"
                     savePlaylists(onSaved)
