@@ -60,6 +60,7 @@ import com.bluise.iptv.ui.RemoteNumberZapper
 import com.bluise.iptv.ui.TrackSyncDialog
 import com.bluise.iptv.ui.TvFocusLinearLayoutManager
 import com.bluise.iptv.ui.VoiceSearchController
+import java.util.IdentityHashMap
 import java.util.concurrent.Executors
 
 @OptIn(UnstableApi::class)
@@ -99,6 +100,11 @@ class MainActivity : AppCompatActivity() {
     private var activePlaylistName: String? = null
     private var pendingJumpChannelNumber: Int? = null
     private val channelNumbersMap = LinkedHashMap<String, Int>()
+    private var channelNumberListMode = false
+    private var isNumberedFullscreenSession = false
+    private var numberedEntryWasHomeScreen = false
+    private val numberedFullscreenChannels = ArrayList<Channel>()
+    private val numberedChannelSources = IdentityHashMap<Channel, String>()
 
     private lateinit var audioManager: AudioManager
     private lateinit var playlistController: PlaylistCategoryController
@@ -186,8 +192,12 @@ class MainActivity : AppCompatActivity() {
             activity = this,
             handler = handler,
             playerViewProvider = { playerView },
-            channelsProvider = { channels },
-            allChannelsProvider = { allChannels },
+            channelsProvider = {
+                if (isNumberedFullscreenSession) numberedFullscreenChannels else channels
+            },
+            allChannelsProvider = {
+                if (isNumberedFullscreenSession) numberedFullscreenChannels else allChannels
+            },
             onPlayStateChanged = { isActive ->
                 hudController.updatePlayButtonIcon(isActive)
                 pipController.updatePipParamsIfInPip()
@@ -408,18 +418,26 @@ class MainActivity : AppCompatActivity() {
 
     private fun showOverlayList() {
         hudController.hideControls()
-        overlayChannelListView?.visibility = View.VISIBLE
+        val activeList = if (isNumberedFullscreenSession) numberedFullscreenChannels else channels
         if (overlayChannelListView?.adapter != overlayAdapter) {
             overlayChannelListView?.adapter = overlayAdapter
         }
+        overlayChannelListView?.visibility = View.VISIBLE
 
-        val currentIndex = channels.indexOf(playbackController.currentPlayingChannel).coerceAtLeast(0)
-        if (channels.isNotEmpty()) {
-            (overlayChannelListView?.layoutManager as? LinearLayoutManager)
-                ?.scrollToPositionWithOffset(currentIndex, 0)
+        val currentIndex = findChannelIndex(activeList, playbackController.currentPlayingChannel)
+        if (activeList.isNotEmpty()) {
+            val lm = overlayChannelListView?.layoutManager as? LinearLayoutManager
+            lm?.scrollToPositionWithOffset(currentIndex, 0)
             overlayChannelListView?.post {
-                overlayChannelListView?.layoutManager?.findViewByPosition(currentIndex)?.requestFocus()
-                    ?: overlayChannelListView?.requestFocus()
+                val listHeight = overlayChannelListView?.height ?: 0
+                val middleOffset = if (currentIndex >= 2 && listHeight > 0) listHeight / 3 else 0
+                if (middleOffset > 0) {
+                    lm?.scrollToPositionWithOffset(currentIndex, middleOffset)
+                }
+                overlayChannelListView?.post {
+                    lm?.findViewByPosition(currentIndex)?.requestFocus()
+                        ?: overlayChannelListView?.requestFocus()
+                }
             }
         } else {
             overlayChannelListView?.requestFocus()
@@ -427,6 +445,14 @@ class MainActivity : AppCompatActivity() {
 
         handler.removeCallbacks(hideOverlayRunnable)
         handler.postDelayed(hideOverlayRunnable, 7000)
+    }
+
+    private fun findChannelIndex(list: List<Channel>, target: Channel?): Int {
+        if (list.isEmpty() || target == null) return 0
+        val byIdentity = list.indexOfFirst { it === target }
+        if (byIdentity != -1) return byIdentity
+        val byValue = list.indexOfFirst { it.url == target.url && it.name == target.name }
+        return if (byValue != -1) byValue else 0
     }
 
     private fun hideOverlayList() {
@@ -570,12 +596,17 @@ class MainActivity : AppCompatActivity() {
 
         channelAdapter = ChannelAdapter(
             isTvMode = TvManager.isTvMode,
-            onChannelClick = { playbackController.playChannel(it) },
+            onChannelClick = {
+                exitNumberedFullscreenSession()
+                playbackController.playChannel(it)
+            },
             onChannelLongClick = onChannelLongClick,
             onCatchupProgramClick = { ch, prog ->
+                exitNumberedFullscreenSession()
                 playbackController.playCatchupProgram(ch, prog, isStartOver = false)
             },
             onLiveStartOverClick = { ch, prog ->
+                exitNumberedFullscreenSession()
                 if (playbackController.playCatchupProgram(ch, prog, isStartOver = true)) {
                     Toast.makeText(this, "↺ Starting '${prog.title}' from beginning", Toast.LENGTH_SHORT).show()
                 }
@@ -683,7 +714,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyChannelNumberDisplayMode(enabled: Boolean) {
-        val provider: ((Channel) -> Int?)? = if (enabled) {
+        channelNumberListMode = enabled
+        updateAdapterNumberProviders()
+    }
+
+    private fun updateAdapterNumberProviders() {
+        val listProvider: ((Channel) -> Int?)? = if (channelNumberListMode) {
             { ch ->
                 val pl = activePlaylistName ?: playlistController.channelSourceMap[ch.url]
                 ChannelNumberStore.getNumber(ch, channelNumbersMap, pl)
@@ -691,8 +727,73 @@ class MainActivity : AppCompatActivity() {
         } else {
             null
         }
-        channelAdapter?.setChannelNumberProvider(provider)
-        overlayAdapter?.setChannelNumberProvider(provider)
+        val overlayProvider: ((Channel) -> Int?)? = if (isNumberedFullscreenSession) {
+            { ch ->
+                ChannelNumberStore.getNumber(ch, channelNumbersMap, resolveChannelPlaylistName(ch))
+            }
+        } else {
+            listProvider
+        }
+        channelAdapter?.setChannelNumberProvider(listProvider)
+        overlayAdapter?.setChannelNumberProvider(overlayProvider)
+    }
+
+    private fun resolveChannelPlaylistName(channel: Channel): String? {
+        if (isNumberedFullscreenSession) {
+            numberedChannelSources[channel]?.let { return it }
+        }
+        return activePlaylistName ?: playlistController.channelSourceMap[channel.url]
+    }
+
+    private fun buildPlaylistChannelsLookup(): Map<String, List<Channel>> {
+        val cached = playlistController.playlistChannelsCache
+        val currentPl = activePlaylistName
+        if (currentPl.isNullOrBlank() || allChannels.isEmpty() || cached.containsKey(currentPl)) {
+            return cached
+        }
+        return LinkedHashMap(cached).apply { put(currentPl, allChannels.toList()) }
+    }
+
+    private fun populateNumberedFullscreenLineup(
+        fallbackPlaylistName: String,
+        fallbackTarget: Channel
+    ): Channel {
+        val entries = ChannelNumberStore.collectAllNumberedChannels(
+            orderedPlaylistNames = playlistController.getOrderedPlaylistNames(),
+            playlistChannelsMap = buildPlaylistChannelsLookup(),
+            numbersMap = channelNumbersMap
+        )
+        numberedFullscreenChannels.clear()
+        numberedChannelSources.clear()
+
+        var resolvedTarget = fallbackTarget
+        if (entries.isNotEmpty()) {
+            for (entry in entries) {
+                numberedFullscreenChannels.add(entry.channel)
+                numberedChannelSources[entry.channel] = entry.playlistName
+                if (entry.channel === fallbackTarget ||
+                    (entry.playlistName == fallbackPlaylistName &&
+                        entry.channel.url == fallbackTarget.url &&
+                        entry.channel.name == fallbackTarget.name)
+                ) {
+                    resolvedTarget = entry.channel
+                }
+            }
+        } else {
+            numberedFullscreenChannels.add(fallbackTarget)
+            numberedChannelSources[fallbackTarget] = fallbackPlaylistName
+        }
+        return resolvedTarget
+    }
+
+    private fun exitNumberedFullscreenSession() {
+        if (!isNumberedFullscreenSession) return
+        isNumberedFullscreenSession = false
+        numberedEntryWasHomeScreen = false
+        numberedFullscreenChannels.clear()
+        numberedChannelSources.clear()
+        updateAdapterNumberProviders()
+        overlayAdapter?.submitList(channels)
     }
 
     private fun launchChannelByNumber(number: Int) {
@@ -738,26 +839,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun playResolvedNumberedChannel(playlistName: String, target: Channel) {
-        val rawChannels = playlistController.getChannelsForPlaylist(playlistName).ifEmpty { allChannels.toList() }
-
         voiceSearchController?.stopListening()
-        activePlaylistName = playlistName
-        currentCategory = null
-        isShowingFavorites = false
-        isGroupView = false
-        currentGroupFilter = null
 
-        applyChannelNumberDisplayMode(true)
-        allChannels.clear()
-        allChannels.addAll(
-            ChannelNumberStore.sortChannelsWithNumbersFirst(rawChannels, channelNumbersMap, playlistName)
-        )
-        if (!searchBar?.text.isNullOrEmpty()) {
-            searchBar?.setText("")
+        // Preserve Option B entry origin across back-to-back 0-9 channel hops.
+        if (!isNumberedFullscreenSession) {
+            numberedEntryWasHomeScreen = (flipper?.displayedChild != 1)
         }
-        showAllChannels()
+        val resolvedTarget = populateNumberedFullscreenLineup(playlistName, target)
+        isNumberedFullscreenSession = true
+
+        updateAdapterNumberProviders()
+        overlayAdapter?.submitList(numberedFullscreenChannels)
+
         flipper?.displayedChild = 1
-        findViewById<View>(R.id.groupFilterBar)?.visibility = View.VISIBLE
         if (hudController.playerContainer?.visibility != View.VISIBLE) {
             hudController.playerContainer?.visibility = View.VISIBLE
         }
@@ -765,11 +859,11 @@ class MainActivity : AppCompatActivity() {
             toggleFullscreen()
         }
         updateSettingsButtonVisibility()
-        playbackController.playChannel(target)
+        playbackController.playChannel(resolvedTarget)
     }
 
     private fun showPlaylistChannelOptions(channel: Channel) {
-        val playlistName = activePlaylistName
+        val playlistName = resolveChannelPlaylistName(channel)
         val currentNum = ChannelNumberStore.getNumber(channel, channelNumbersMap, playlistName)
         val options = if (currentNum != null) {
             arrayOf("Change Channel Number ($currentNum)", "Clear Channel Number", "Add to Category")
@@ -852,27 +946,37 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshPlaylistDisplayOrder(keepFocusPosition: Int = 0) {
-        val base = playlistController.getChannelsForPlaylist(activePlaylistName)
-            .ifEmpty { allChannels.toList() }
-        val sorted = ChannelNumberStore.sortChannelsWithNumbersFirst(
-            base,
-            channelNumbersMap,
-            activePlaylistName
-        )
-        allChannels.clear()
-        allChannels.addAll(sorted)
-        if (!isGroupView) {
-            filterChannels(searchBar?.text?.toString().orEmpty())
-            if (TvManager.isTvMode && channels.isNotEmpty()) {
-                val targetPos = keepFocusPosition.coerceIn(0, channels.lastIndex)
-                channelListView?.post {
-                    val lm = channelListView?.layoutManager as? LinearLayoutManager
-                    lm?.scrollToPosition(targetPos)
+        if (!activePlaylistName.isNullOrBlank()) {
+            val base = playlistController.getChannelsForPlaylist(activePlaylistName)
+                .ifEmpty { allChannels.toList() }
+            val sorted = ChannelNumberStore.sortChannelsWithNumbersFirst(
+                base,
+                channelNumbersMap,
+                activePlaylistName
+            )
+            allChannels.clear()
+            allChannels.addAll(sorted)
+            if (!isGroupView) {
+                filterChannels(searchBar?.text?.toString().orEmpty())
+                if (TvManager.isTvMode && channels.isNotEmpty()) {
+                    val targetPos = keepFocusPosition.coerceIn(0, channels.lastIndex)
                     channelListView?.post {
-                        lm?.findViewByPosition(targetPos)?.requestFocus()
-                            ?: channelListView?.requestFocus()
+                        val lm = channelListView?.layoutManager as? LinearLayoutManager
+                        lm?.scrollToPosition(targetPos)
+                        channelListView?.post {
+                            lm?.findViewByPosition(targetPos)?.requestFocus()
+                                ?: channelListView?.requestFocus()
+                        }
                     }
                 }
+            }
+        }
+        if (isNumberedFullscreenSession) {
+            val current = playbackController.currentPlayingChannel
+            if (current != null) {
+                populateNumberedFullscreenLineup(resolveChannelPlaylistName(current).orEmpty(), current)
+                updateAdapterNumberProviders()
+                overlayAdapter?.submitList(numberedFullscreenChannels)
             }
         }
     }
@@ -1010,12 +1114,6 @@ class MainActivity : AppCompatActivity() {
                     } else if (isGroupView) {
                         showAllChannels()
                     } else {
-                        releasePlayer()
-                        flipper?.displayedChild = 0
-                        supportActionBar?.hide()
-                        showSystemUI()
-                        voiceSearchController?.stopListening()
-                        remoteNumberZapper?.clear()
                         searchBar?.setText("")
                         filterChannels("")
                         isShowingFavorites = false
@@ -1023,18 +1121,7 @@ class MainActivity : AppCompatActivity() {
                         activePlaylistName = null
                         applyChannelNumberDisplayMode(false)
                         isProcessing = false
-                        updateSettingsButtonVisibility()
-
-                        if (TvManager.isTvMode) {
-                            hudController.playerContainer?.visibility = View.GONE
-                            playlistListView?.post {
-                                if ((playlistListView?.childCount ?: 0) > 0) {
-                                    playlistListView?.getChildAt(0)?.requestFocus()
-                                } else {
-                                    playlistListView?.requestFocus()
-                                }
-                            }
-                        }
+                        returnToHomeScreen()
                     }
                 } else {
                     finish()
@@ -1096,6 +1183,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openCategory(catName: String) {
+        exitNumberedFullscreenSession()
         currentCategory = catName
         activePlaylistName = null
         applyChannelNumberDisplayMode(false)
@@ -1129,7 +1217,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun syncChannelAdapters() {
         channelAdapter?.submitList(channels)
-        overlayAdapter?.submitList(channels)
+        if (!isNumberedFullscreenSession) {
+            overlayAdapter?.submitList(channels)
+        }
     }
 
     private fun updatePlayerMargins(isFull: Boolean) {
@@ -1173,6 +1263,7 @@ class MainActivity : AppCompatActivity() {
             findViewById<View>(R.id.groupFilterBar)?.visibility = View.VISIBLE
 
             if (newChannels.isNotEmpty()) {
+                exitNumberedFullscreenSession()
                 activePlaylistName = playlistName
                 currentCategory = null
                 isShowingFavorites = false
@@ -1231,11 +1322,40 @@ class MainActivity : AppCompatActivity() {
         pipController.cancelPendingDismissCheck()
     }
 
+    private fun returnToHomeScreen() {
+        releasePlayer()
+        flipper?.displayedChild = 0
+        supportActionBar?.hide()
+        showSystemUI()
+        voiceSearchController?.stopListening()
+        remoteNumberZapper?.clear()
+        isProcessing = false
+        updateSettingsButtonVisibility()
+
+        if (TvManager.isTvMode) {
+            hudController.playerContainer?.visibility = View.GONE
+            playlistListView?.post {
+                if ((playlistListView?.childCount ?: 0) > 0) {
+                    playlistListView?.getChildAt(0)?.requestFocus()
+                } else {
+                    playlistListView?.requestFocus()
+                }
+            }
+        }
+    }
+
     private fun toggleFullscreen() {
         val container = hudController.playerContainer ?: return
         val params = container.layoutParams ?: return
 
         if (isFullscreen) {
+            val wasNumberedSession = isNumberedFullscreenSession
+            val backToHomeFromNumbered = wasNumberedSession && numberedEntryWasHomeScreen
+
+            if (wasNumberedSession) {
+                exitNumberedFullscreenSession()
+            }
+
             params.height = (250 * resources.displayMetrics.density).toInt()
             channelListView?.visibility = View.VISIBLE
             searchContainer?.visibility = View.VISIBLE
@@ -1249,6 +1369,15 @@ class MainActivity : AppCompatActivity() {
             supportActionBar?.show()
             isFullscreen = false
             hideOverlayList()
+            container.layoutParams = params
+            TvManager.handleFullscreenToggle(this, false)
+            updateSettingsButtonVisibility()
+            hudController.syncFullscreenButtonText(false)
+
+            if (backToHomeFromNumbered) {
+                returnToHomeScreen()
+                return
+            }
 
             if (TvManager.isTvMode) {
                 releasePlayer()
@@ -1256,16 +1385,22 @@ class MainActivity : AppCompatActivity() {
             }
 
             val currentChannel = playbackController.currentPlayingChannel
-            if (flipper?.displayedChild == 1 && currentChannel != null) {
+            if (flipper?.displayedChild == 1 && (TvManager.isTvMode || (!wasNumberedSession && currentChannel != null))) {
                 channelListView?.post {
-                    val scrollPos = channels.indexOf(currentChannel).coerceAtLeast(0)
-                    (channelListView?.layoutManager as? LinearLayoutManager)
-                        ?.scrollToPositionWithOffset(scrollPos, 0)
+                    val lm = channelListView?.layoutManager as? LinearLayoutManager
+                    if (!wasNumberedSession && currentChannel != null) {
+                        val scrollPos = channels.indexOf(currentChannel).coerceAtLeast(0)
+                        lm?.scrollToPositionWithOffset(scrollPos, 0)
+                    }
                     if (TvManager.isTvMode) {
-                        channelListView?.requestFocus()
+                        if (channelListView?.requestFocus() != true) {
+                            val firstVisible = lm?.findFirstVisibleItemPosition()?.coerceAtLeast(0) ?: 0
+                            lm?.findViewByPosition(firstVisible)?.requestFocus()
+                        }
                     }
                 }
             }
+            return
         } else {
             voiceSearchController?.stopListening()
             params.height = ViewGroup.LayoutParams.MATCH_PARENT

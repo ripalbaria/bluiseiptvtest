@@ -165,4 +165,49 @@ class ChannelNumberStoreTest {
         val editTextClass = EditText::class.java
         assertTrue(View::class.java.isAssignableFrom(editTextClass))
     }
+
+    @Test
+    fun collectAllNumberedChannels_mergesAllPlaylistsSortedAcrossFullRangeWithout500Cap() {
+        val map = LinkedHashMap<String, Int>()
+        val sonySab = ch("Sony SAB HD", tvgId = "10", url = "https://jio/sab")
+        val unassignedJio = ch("Unassigned Jio", tvgId = "11", url = "https://jio/unassigned")
+        val stargold = ch("Star Gold HD", tvgId = "20", url = "https://movies/stargold")
+        val abp = ch("ABP News", tvgId = "30", url = "https://news/abp")
+        val discovery = ch("Discovery", tvgId = "40", url = "https://info/discovery")
+        val colorsGujarati = ch("Colors Gujarati", tvgId = "50", url = "https://guj/colors")
+        val sportsHigh = ch("Star Sports 1", tvgId = "60", url = "https://sports/ss1")
+        val extraHigh = ch("Animal Planet", tvgId = "70", url = "https://info/animal")
+        val unassignedOther = ch("Unassigned Movie", tvgId = "71", url = "https://movies/other")
+
+        ChannelNumberStore.assignNumberInMap(map, extraHigh, 1250, "uncached_extra")
+        ChannelNumberStore.assignNumberInMap(map, colorsGujarati, 405, "jio")
+        ChannelNumberStore.assignNumberInMap(map, sonySab, 12, "jio")
+        ChannelNumberStore.assignNumberInMap(map, abp, 201, "news")
+        ChannelNumberStore.assignNumberInMap(map, sportsHigh, 650, "airtel")
+        ChannelNumberStore.assignNumberInMap(map, stargold, 122, "movies")
+        ChannelNumberStore.assignNumberInMap(map, discovery, 305, "info")
+
+        val playlists = mapOf(
+            "jio" to listOf(unassignedJio, colorsGujarati, sonySab),
+            "movies" to listOf(stargold, unassignedOther),
+            "news" to listOf(abp),
+            "info" to listOf(discovery),
+            "airtel" to listOf(sportsHigh),
+            "uncached_extra" to listOf(extraHigh)
+        )
+        val order = listOf("jio", "movies", "news", "info", "airtel")
+
+        val lineup = ChannelNumberStore.collectAllNumberedChannels(order, playlists, map)
+
+        assertEquals(listOf(12, 122, 201, 305, 405, 650, 1250), lineup.map { it.number })
+        assertEquals(
+            listOf(sonySab, stargold, abp, discovery, colorsGujarati, sportsHigh, extraHigh),
+            lineup.map { it.channel }
+        )
+        assertEquals(
+            listOf("jio", "movies", "news", "info", "jio", "airtel", "uncached_extra"),
+            lineup.map { it.playlistName }
+        )
+        assertFalse(lineup.any { it.channel == unassignedJio || it.channel == unassignedOther })
+    }
 }

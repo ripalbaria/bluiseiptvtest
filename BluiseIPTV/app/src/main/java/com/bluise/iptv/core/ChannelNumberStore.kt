@@ -197,6 +197,48 @@ object ChannelNumberStore {
         return null
     }
 
+    data class NumberedChannelEntry(
+        val number: Int,
+        val playlistName: String,
+        val channel: Channel
+    )
+
+    /**
+     * Collects all assigned numbered channels across every cached playlist in ascending number order
+     * (covering the full 1..9999 range dynamically without any fixed upper cap).
+     */
+    fun collectAllNumberedChannels(
+        orderedPlaylistNames: List<String>,
+        playlistChannelsMap: Map<String, List<Channel>>,
+        numbersMap: Map<String, Int>
+    ): List<NumberedChannelEntry> {
+        if (numbersMap.isEmpty() || playlistChannelsMap.isEmpty()) return emptyList()
+
+        val seenNumbers = HashSet<Int>()
+        val entries = ArrayList<NumberedChannelEntry>()
+
+        fun scanPlaylist(playlistName: String, list: List<Channel>) {
+            for (ch in list) {
+                val num = getNumber(ch, numbersMap, playlistName) ?: continue
+                if (seenNumbers.add(num)) {
+                    entries.add(NumberedChannelEntry(num, playlistName, ch))
+                }
+            }
+        }
+
+        for (playlistName in orderedPlaylistNames) {
+            val list = playlistChannelsMap[playlistName] ?: continue
+            scanPlaylist(playlistName, list)
+        }
+        for ((playlistName, list) in playlistChannelsMap) {
+            if (playlistName in orderedPlaylistNames) continue
+            scanPlaylist(playlistName, list)
+        }
+
+        entries.sortBy { it.number }
+        return entries
+    }
+
     fun sortChannelsWithNumbersFirst(
         channels: List<Channel>,
         numbersMap: Map<String, Int>,
