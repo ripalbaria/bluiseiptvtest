@@ -11,6 +11,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.Toast
 import com.bluise.iptv.core.Channel
+import com.bluise.iptv.core.ChannelNumberStore
 import com.bluise.iptv.core.IptvParser
 import com.bluise.iptv.core.PlayerEngine
 import okhttp3.Protocol
@@ -30,6 +31,10 @@ class PlaylistCategoryController(
     val displayPlaylists = ArrayList<String>()
     val masterChannels = ArrayList<Channel>()
     val channelSourceMap = HashMap<String, String>()
+
+    @Volatile
+    var jioRemoteChannels: List<Channel> = emptyList()
+        private set
 
     val categoryMaps = linkedMapOf(
         "Movie" to LinkedHashSet<String>(),
@@ -113,6 +118,25 @@ class PlaylistCategoryController(
     fun syncDisplayList() {
         displayPlaylists.clear()
         displayPlaylists.addAll(playlists)
+        if (!hasExactPlaylist(ChannelNumberStore.TARGET_PLAYLIST_NAME)) {
+            jioRemoteChannels = emptyList()
+        }
+    }
+
+    fun hasExactPlaylist(exactName: String): Boolean =
+        playlists.any { it.substringBefore("|") == exactName }
+
+    fun findPlaylistUrlByExactName(exactName: String): String? =
+        playlists.firstOrNull { it.substringBefore("|") == exactName }
+            ?.substringAfter("|", "")
+            ?.takeIf { it.isNotBlank() }
+
+    fun isReloadingPlaylists(): Boolean = isReloading.get()
+
+    fun updateJioRemoteCacheIfMatches(playlistName: String?, parsed: List<Channel>) {
+        if (ChannelNumberStore.isTargetPlaylist(playlistName)) {
+            jioRemoteChannels = parsed.toList()
+        }
     }
 
     fun resolveCategoryChannels(catName: String): List<Channel> {
@@ -158,6 +182,7 @@ class PlaylistCategoryController(
         val latch = CountDownLatch(playlistSnapshot.size)
         val tempAllChannels = ArrayList<Channel>()
         val tempSourceMap = HashMap<String, String>()
+        var tempJioRemote: List<Channel> = emptyList()
         val isStaleOrInterrupted: () -> Boolean = {
             !reloadGuard.isCurrent(generation) || Thread.currentThread().isInterrupted
         }
@@ -166,9 +191,8 @@ class PlaylistCategoryController(
             val future = executor.submit {
                 try {
                     if (isStaleOrInterrupted()) return@submit
-                    val parts = playlist.split("|")
-                    val playlistName = parts[0]
-                    val urlStr = parts.last()
+                    val playlistName = playlist.substringBefore("|")
+                    val urlStr = playlist.substringAfter("|", "")
 
                     val parsed = parsePlaylistSource(urlStr, reloadGuard, generation, isStaleOrInterrupted)
                     if (isStaleOrInterrupted()) return@submit
@@ -176,6 +200,9 @@ class PlaylistCategoryController(
                     synchronized(tempAllChannels) {
                         if (isStaleOrInterrupted()) return@synchronized
                         tempAllChannels.addAll(parsed)
+                        if (ChannelNumberStore.isTargetPlaylist(playlistName)) {
+                            tempJioRemote = parsed.toList()
+                        }
                         parsed.forEach { ch ->
                             if (ch.url.isNotEmpty()) {
                                 tempSourceMap[ch.url] = playlistName
@@ -204,6 +231,7 @@ class PlaylistCategoryController(
                         masterChannels.addAll(tempAllChannels)
                         channelSourceMap.clear()
                         channelSourceMap.putAll(tempSourceMap)
+                        jioRemoteChannels = tempJioRemote
                         onComplete()
                     }
                 }
@@ -422,6 +450,9 @@ class PlaylistCategoryController(
             .setPositiveButton("Update") { _, _ ->
                 val newUrl = input.text.toString().trim()
                 if (newUrl.isNotEmpty()) {
+                    if (ChannelNumberStore.isTargetPlaylist(currentName)) {
+                        jioRemoteChannels = emptyList()
+                    }
                     playlists[p] = "$currentName|$newUrl"
                     savePlaylists(onSaved)
                 }

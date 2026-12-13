@@ -31,6 +31,7 @@ class ChannelAdapter(
 ) : RecyclerView.Adapter<ChannelAdapter.ChannelViewHolder>() {
 
     private val items = ArrayList<Channel>()
+    private var channelNumberProvider: ((Channel) -> Int?)? = null
     private val epgViewPool = RecyclerView.RecycledViewPool()
     private val timeFormat = SimpleDateFormat("hh:mm a", Locale.getDefault())
     private val dayFormat = SimpleDateFormat("dd MMM", Locale.getDefault())
@@ -40,6 +41,10 @@ class ChannelAdapter(
         .error(android.R.drawable.ic_menu_gallery)
         .diskCacheStrategy(DiskCacheStrategy.ALL)
         .override(120, 80)
+
+    fun setChannelNumberProvider(provider: ((Channel) -> Int?)?) {
+        channelNumberProvider = provider
+    }
 
     fun submitList(newItems: List<Channel>) {
         items.clear()
@@ -89,7 +94,12 @@ class ChannelAdapter(
         }
 
         fun bind(channel: Channel) {
-            tvChannelName.text = channel.name
+            val assignedNumber = channelNumberProvider?.invoke(channel)
+            tvChannelName.text = if (assignedNumber != null) {
+                "[$assignedNumber] ${channel.name}"
+            } else {
+                channel.name
+            }
             tvChannelName.setTextColor(Color.WHITE)
 
             if (!channel.logoUrl.isNullOrEmpty()) {
