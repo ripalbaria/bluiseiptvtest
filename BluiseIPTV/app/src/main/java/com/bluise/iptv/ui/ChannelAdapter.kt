@@ -86,7 +86,6 @@ class ChannelAdapter(
                     setInitialPrefetchItemCount(6)
                     setRecycleChildrenOnDetach(true)
                 }
-            rvChannelEpg.setHasFixedSize(true)
             rvChannelEpg.setRecycledViewPool(epgViewPool)
             rvChannelEpg.adapter = epgAdapter
             rvChannelEpg.itemAnimator = null
