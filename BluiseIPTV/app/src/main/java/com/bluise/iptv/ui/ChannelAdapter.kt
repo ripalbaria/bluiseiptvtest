@@ -1,7 +1,7 @@
 package com.bluise.iptv.ui
 
 import android.graphics.Color
-import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.text.TextUtils
 import android.view.LayoutInflater
 import android.view.View
@@ -27,17 +27,19 @@ class ChannelAdapter(
     private val onChannelClick: (Channel) -> Unit,
     private val onChannelLongClick: (Channel) -> Unit,
     private val onCatchupProgramClick: ((Channel, EpgProgram) -> Unit)? = null,
-    private val onLiveStartOverClick: ((Channel, EpgProgram) -> Unit)? = null
+    private val onLiveStartOverClick: ((Channel, EpgProgram) -> Unit)? = null,
+    private val maxEpgCards: Int = if (isTvMode) 5 else 12
 ) : RecyclerView.Adapter<ChannelAdapter.ChannelViewHolder>() {
 
     private val items = ArrayList<Channel>()
     private var channelNumberProvider: ((Channel) -> Int?)? = null
     private val epgViewPool = RecyclerView.RecycledViewPool().apply {
-        setMaxRecycledViews(0, 45)
+        setMaxRecycledViews(0, 90)
     }
     private val timeFormat = SimpleDateFormat("hh:mm a", Locale.getDefault())
     private val dayFormat = SimpleDateFormat("dd MMM", Locale.getDefault())
     private val dayKeyFormat = SimpleDateFormat("yyyyMMdd", Locale.getDefault())
+    private val timeLabelCache = HashMap<Long, String>(128)
     private val glideOptions = RequestOptions()
         .placeholder(android.R.drawable.ic_menu_gallery)
         .error(android.R.drawable.ic_menu_gallery)
@@ -77,13 +79,14 @@ class ChannelAdapter(
         private val tvChannelName: TextView = itemView.findViewById(R.id.tvChannelName)
         private val tvProgramFallback: TextView = itemView.findViewById(R.id.tvProgramFallback)
         private val rvChannelEpg: RecyclerView = itemView.findViewById(R.id.rvChannelEpg)
-        private val epgAdapter = EpgTimelineAdapter(timeFormat, dayFormat, dayKeyFormat)
+        private val focusBackground = ColorDrawable(Color.TRANSPARENT)
+        private val epgAdapter = EpgTimelineAdapter(timeFormat, dayFormat, dayKeyFormat, timeLabelCache)
 
         init {
             rvChannelEpg.layoutManager =
                 LinearLayoutManager(itemView.context, LinearLayoutManager.HORIZONTAL, false).apply {
                     isItemPrefetchEnabled = true
-                    setInitialPrefetchItemCount(6)
+                    setInitialPrefetchItemCount(maxEpgCards.coerceAtMost(5))
                     setRecycleChildrenOnDetach(true)
                 }
             rvChannelEpg.setRecycledViewPool(epgViewPool)
@@ -97,19 +100,22 @@ class ChannelAdapter(
                     itemView.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
                 }
                 rvChannelEpg.isFocusable = false
+                itemView.background = focusBackground
                 itemView.setOnFocusChangeListener { _, hasFocus ->
-                    itemView.setBackgroundColor(
-                        if (hasFocus) COLOR_ROW_FOCUSED else Color.TRANSPARENT
-                    )
+                    focusBackground.color = if (hasFocus) COLOR_ROW_FOCUSED else Color.TRANSPARENT
+                    epgAdapter.setRowFocused(hasFocus, rvChannelEpg)
                 }
             }
         }
 
         fun clearPendingImage() {
-            Glide.with(itemView.context).clear(imgLogo)
+            Glide.with(itemView).clear(imgLogo)
         }
 
         fun bind(channel: Channel) {
+            if (isTvMode) {
+                focusBackground.color = if (itemView.hasFocus()) COLOR_ROW_FOCUSED else Color.TRANSPARENT
+            }
             val assignedNumber = channelNumberProvider?.invoke(channel)
             tvChannelName.text = if (assignedNumber != null) {
                 "[$assignedNumber] ${channel.name}"
@@ -119,12 +125,12 @@ class ChannelAdapter(
             tvChannelName.setTextColor(Color.WHITE)
 
             if (!channel.logoUrl.isNullOrEmpty()) {
-                Glide.with(itemView.context)
+                Glide.with(itemView)
                     .load(channel.logoUrl)
                     .apply(glideOptions)
                     .into(imgLogo)
             } else {
-                Glide.with(itemView.context).clear(imgLogo)
+                Glide.with(itemView).clear(imgLogo)
                 imgLogo.setImageResource(android.R.drawable.ic_menu_gallery)
             }
 
@@ -134,7 +140,7 @@ class ChannelAdapter(
                 tvgId = channel.tvgId,
                 channelName = channel.name,
                 catchupDays = if (allowCatchup) channel.catchupDays else 0,
-                maxUpcoming = if (isTvMode) 6 else 12,
+                maxUpcoming = maxEpgCards,
                 nowMs = nowMs
             )
 
@@ -145,6 +151,7 @@ class ChannelAdapter(
                     newPrograms = timeline.programs,
                     liveIndex = timeline.liveIndex,
                     channelHasCatchup = allowCatchup,
+                    isRowFocused = !isTvMode || itemView.hasFocus(),
                     nowMs = nowMs,
                     onLiveOrFutureClick = { onChannelClick(channel) },
                     onCatchupClick = { prog ->
@@ -159,8 +166,12 @@ class ChannelAdapter(
                     timeline.liveIndex >= 0 -> timeline.liveIndex
                     else -> timeline.programs.lastIndex.coerceAtLeast(0)
                 }
-                (rvChannelEpg.layoutManager as? LinearLayoutManager)
-                    ?.scrollToPositionWithOffset(scrollTarget, 0)
+                val innerLm = rvChannelEpg.layoutManager as? LinearLayoutManager
+                if (scrollTarget > 0) {
+                    innerLm?.scrollToPositionWithOffset(scrollTarget, 0)
+                } else if (rvChannelEpg.canScrollHorizontally(-1)) {
+                    innerLm?.scrollToPositionWithOffset(0, 0)
+                }
             } else {
                 tvProgramFallback.text = "No EPG teleguide"
                 tvProgramFallback.visibility = View.VISIBLE
@@ -178,12 +189,14 @@ class ChannelAdapter(
     private class EpgTimelineAdapter(
         private val timeFormat: SimpleDateFormat,
         private val dayFormat: SimpleDateFormat,
-        private val dayKeyFormat: SimpleDateFormat
+        private val dayKeyFormat: SimpleDateFormat,
+        private val timeLabelCache: HashMap<Long, String>
     ) : RecyclerView.Adapter<EpgTimelineAdapter.EpgViewHolder>() {
 
         private val programs = ArrayList<EpgProgram>()
         private var liveIndex: Int = -1
         private var channelHasCatchup: Boolean = false
+        private var isRowFocused: Boolean = true
         private var nowMs: Long = 0L
         private var todayKey: String = ""
         private var yesterdayKey: String = ""
@@ -192,10 +205,33 @@ class ChannelAdapter(
         private var onLiveLongClick: ((EpgProgram) -> Unit)? = null
         private var onCardLongClick: (() -> Unit)? = null
 
+        fun setRowFocused(focused: Boolean, parentRv: RecyclerView) {
+            if (isRowFocused == focused) return
+            isRowFocused = focused
+            if (liveIndex in programs.indices) {
+                val holder = parentRv.findViewHolderForAdapterPosition(liveIndex) as? EpgViewHolder
+                if (holder != null && holder.isLiveItem) {
+                    holder.tvTitle.ellipsize =
+                        if (focused) TextUtils.TruncateAt.MARQUEE else TextUtils.TruncateAt.END
+                    holder.tvTitle.isSelected = focused
+                }
+            }
+        }
+
+        private fun formatMinuteTime(timeMs: Long): String {
+            val minuteBucket = timeMs / 60_000L
+            timeLabelCache[minuteBucket]?.let { return it }
+            if (timeLabelCache.size > 512) {
+                timeLabelCache.clear()
+            }
+            return timeFormat.format(Date(timeMs)).also { timeLabelCache[minuteBucket] = it }
+        }
+
         fun submit(
             newPrograms: List<EpgProgram>,
             liveIndex: Int,
             channelHasCatchup: Boolean,
+            isRowFocused: Boolean,
             nowMs: Long,
             onLiveOrFutureClick: () -> Unit,
             onCatchupClick: (EpgProgram) -> Unit,
@@ -211,6 +247,7 @@ class ChannelAdapter(
             if (sameMinute &&
                 this.liveIndex == liveIndex &&
                 this.channelHasCatchup == channelHasCatchup &&
+                this.isRowFocused == isRowFocused &&
                 programs.isNotEmpty() &&
                 programs == newPrograms
             ) {
@@ -221,9 +258,12 @@ class ChannelAdapter(
             programs.addAll(newPrograms)
             this.liveIndex = liveIndex
             this.channelHasCatchup = channelHasCatchup
+            this.isRowFocused = isRowFocused
             this.nowMs = nowMs
-            this.todayKey = dayKeyFormat.format(Date(nowMs))
-            this.yesterdayKey = dayKeyFormat.format(Date(nowMs - 86_400_000L))
+            if (channelHasCatchup) {
+                this.todayKey = dayKeyFormat.format(Date(nowMs))
+                this.yesterdayKey = dayKeyFormat.format(Date(nowMs - 86_400_000L))
+            }
             notifyDataSetChanged()
         }
 
@@ -257,9 +297,9 @@ class ChannelAdapter(
                     else -> COLOR_TITLE_UPCOMING
                 }
             )
-            holder.tvTitle.setTypeface(null, Typeface.NORMAL)
 
-            if (isLive) {
+            val activeMarquee = isLive && isRowFocused
+            if (activeMarquee) {
                 holder.tvTitle.ellipsize = TextUtils.TruncateAt.MARQUEE
                 holder.tvTitle.isSelected = true
             } else {
@@ -267,10 +307,10 @@ class ChannelAdapter(
                 holder.tvTitle.isSelected = false
             }
 
-            val sTime = timeFormat.format(Date(prog.startMs))
-            val eTime = if (prog.endMs > 0L) timeFormat.format(Date(prog.endMs)) else ""
+            val sTime = formatMinuteTime(prog.startMs)
+            val eTime = if (prog.endMs > 0L) formatMinuteTime(prog.endMs) else ""
             val timeRange = if (eTime.isNotEmpty()) "$sTime - $eTime" else sTime
-            val startDayKey = dayKeyFormat.format(Date(prog.startMs))
+            val startDayKey = if (isPastCatchup) dayKeyFormat.format(Date(prog.startMs)) else ""
             holder.tvTime.text = when {
                 !isPastCatchup || startDayKey == todayKey -> timeRange
                 startDayKey == yesterdayKey -> "Yest · $timeRange"
@@ -284,25 +324,20 @@ class ChannelAdapter(
                 }
             )
 
-            holder.itemView.setBackgroundResource(R.drawable.bg_epg_card_upcoming)
-
             when {
                 isLive -> {
                     holder.tvBadge.text = "LIVE"
                     holder.tvBadge.setTextColor(COLOR_BADGE_LIVE)
-                    holder.tvBadge.setBackgroundResource(R.drawable.bg_epg_badge_next)
                     holder.tvBadge.visibility = View.VISIBLE
                 }
                 isPastCatchup -> {
                     holder.tvBadge.text = "↺ CATCHUP"
                     holder.tvBadge.setTextColor(COLOR_BADGE_CATCHUP)
-                    holder.tvBadge.setBackgroundResource(R.drawable.bg_epg_badge_next)
                     holder.tvBadge.visibility = View.VISIBLE
                 }
                 isNext -> {
                     holder.tvBadge.text = "NEXT"
                     holder.tvBadge.setTextColor(COLOR_BADGE_NEXT)
-                    holder.tvBadge.setBackgroundResource(R.drawable.bg_epg_badge_next)
                     holder.tvBadge.visibility = View.VISIBLE
                 }
                 else -> {
@@ -340,9 +375,14 @@ class ChannelAdapter(
 
         override fun onViewAttachedToWindow(holder: EpgViewHolder) {
             super.onViewAttachedToWindow(holder)
-            if (holder.isLiveItem) {
+            val activeMarquee = holder.isLiveItem && isRowFocused
+            if (activeMarquee) {
+                holder.tvTitle.ellipsize = TextUtils.TruncateAt.MARQUEE
                 holder.tvTitle.isSelected = false
                 holder.tvTitle.isSelected = true
+            } else {
+                holder.tvTitle.ellipsize = TextUtils.TruncateAt.END
+                holder.tvTitle.isSelected = false
             }
         }
 

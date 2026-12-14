@@ -69,7 +69,7 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val TAG = "MainActivity"
-        private const val CHANNEL_LIST_HOLD_STEP_MS = 40L
+        private const val CHANNEL_LIST_HOLD_STEP_MS = 75L
     }
 
     private var flipper: ViewFlipper? = null
@@ -302,8 +302,8 @@ class MainActivity : AppCompatActivity() {
 
             EpgManager.onEpgLoaded = {
                 runOnUiThread {
-                    channelAdapter?.notifyDataSetChanged()
-                    overlayAdapter?.notifyDataSetChanged()
+                    refreshVisibleChannelRows(channelListView, channelAdapter)
+                    refreshVisibleChannelRows(overlayChannelListView, overlayAdapter)
                     if (hudController.isControlsVisible()) {
                         hudController.updateEpgStrip(playbackController.currentPlayingChannel)
                     }
@@ -315,6 +315,28 @@ class MainActivity : AppCompatActivity() {
         } catch (t: Throwable) {
             Log.e(TAG, "Initialization failed", t)
             Toast.makeText(this, "Startup error: ${t.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun refreshVisibleChannelRows(
+        rv: RecyclerView?,
+        adapter: RecyclerView.Adapter<*>?
+    ) {
+        if (adapter == null) return
+        if (rv == null || rv.visibility != View.VISIBLE || rv.adapter !== adapter) {
+            adapter.notifyDataSetChanged()
+            return
+        }
+        val lm = rv.layoutManager as? LinearLayoutManager
+        val first = lm?.findFirstVisibleItemPosition() ?: RecyclerView.NO_POSITION
+        val last = lm?.findLastVisibleItemPosition() ?: RecyclerView.NO_POSITION
+        val count = adapter.itemCount
+        if (first != RecyclerView.NO_POSITION && last >= first && count > 0) {
+            val start = (first - 2).coerceIn(0, count - 1)
+            val end = (last + 2).coerceIn(start, count - 1)
+            adapter.notifyItemRangeChanged(start, end - start + 1)
+        } else {
+            adapter.notifyDataSetChanged()
         }
     }
 
@@ -331,8 +353,8 @@ class MainActivity : AppCompatActivity() {
         playbackController.syncVideoQualityFromPrefs()
         PlayerEngine.configureDohFromPrefs(this)
         EpgManager.fetchEpgInBackground(this)
-        channelAdapter?.notifyDataSetChanged()
-        overlayAdapter?.notifyDataSetChanged()
+        refreshVisibleChannelRows(channelListView, channelAdapter)
+        refreshVisibleChannelRows(overlayChannelListView, overlayAdapter)
     }
 
     override fun onStop() {
@@ -685,6 +707,7 @@ class MainActivity : AppCompatActivity() {
 
         channelListView?.layoutManager = TvFocusLinearLayoutManager(this)
         channelListView?.setHasFixedSize(true)
+        channelListView?.setItemViewCacheSize(4)
         channelListView?.itemAnimator = null
         overlayChannelListView?.layoutManager = LinearLayoutManager(this)
         overlayChannelListView?.setHasFixedSize(true)
@@ -728,7 +751,8 @@ class MainActivity : AppCompatActivity() {
                 if (playbackController.playCatchupProgram(ch, prog, isStartOver = true)) {
                     Toast.makeText(this, "↺ Starting '${prog.title}' from beginning", Toast.LENGTH_SHORT).show()
                 }
-            }
+            },
+            maxEpgCards = if (TvManager.isTvMode) 3 else 12
         )
         groupAdapter = GroupFolderAdapter(TvManager.isTvMode) { groupName ->
             loadGroupChannels(groupName)

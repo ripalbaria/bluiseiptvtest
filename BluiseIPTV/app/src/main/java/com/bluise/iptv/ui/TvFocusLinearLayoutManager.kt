@@ -13,19 +13,22 @@ import androidx.recyclerview.widget.RecyclerView
 class TvFocusLinearLayoutManager(context: Context) :
     LinearLayoutManager(context, VERTICAL, false) {
 
+    private val rowStepEstimatePx: Int =
+        (ESTIMATED_ROW_HEIGHT_DP * context.resources.displayMetrics.density).toInt().coerceAtLeast(180)
+
     init {
         isItemPrefetchEnabled = true
-        initialPrefetchItemCount = 6
+        initialPrefetchItemCount = 4
     }
 
     override fun calculateExtraLayoutSpace(
         state: RecyclerView.State,
         extraLayoutSpace: IntArray
     ) {
-        // Keep zero extra pre-bind above and only ~1 row below so continuous D-pad holds
-        // bind smoothly without forcing offscreen heavy EPG rows on every scroll step.
-        extraLayoutSpace[0] = EXTRA_ABOVE_PX
-        extraLayoutSpace[1] = EXTRA_BELOW_PX
+        // Density-aware lookahead (~1 row above, ~2 rows below) so continuous D-pad holds
+        // always find the next row already laid out without triggering scroll+post jumps.
+        extraLayoutSpace[0] = rowStepEstimatePx
+        extraLayoutSpace[1] = rowStepEstimatePx * 2
     }
 
     override fun onInterceptFocusSearch(focused: View, direction: Int): View? {
@@ -58,8 +61,7 @@ class TvFocusLinearLayoutManager(context: Context) :
     }
 
     companion object {
-        private const val EXTRA_ABOVE_PX = 0
-        private const val EXTRA_BELOW_PX = 180
+        private const val ESTIMATED_ROW_HEIGHT_DP = 115
         internal const val LEAVE_LIST_UP = -1
 
         internal fun resolveNextFocusPosition(
