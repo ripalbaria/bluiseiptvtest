@@ -311,7 +311,9 @@ class MainActivity : AppCompatActivity() {
             }
 
             EpgManager.fetchEpgInBackground(this)
-            pipController.register()
+            if (!TvManager.isTvMode) {
+                pipController.register()
+            }
         } catch (t: Throwable) {
             Log.e(TAG, "Initialization failed", t)
             Toast.makeText(this, "Startup error: ${t.message}", Toast.LENGTH_LONG).show()
@@ -589,6 +591,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
+        if (TvManager.isTvMode) return
         pipController.onUserLeaveHint(isChannelScreenVisible = flipper?.displayedChild == 1)
     }
 
