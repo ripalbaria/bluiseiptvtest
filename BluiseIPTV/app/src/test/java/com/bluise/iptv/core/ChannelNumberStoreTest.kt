@@ -210,4 +210,20 @@ class ChannelNumberStoreTest {
         )
         assertFalse(lineup.any { it.channel == unassignedJio || it.channel == unassignedOther })
     }
+
+    @Test
+    fun formatChannelDisplayTitle_zeroPadsNumbersWithDoubleSpaceAndLeavesUnassignedPlain() {
+        assertEquals("001", ChannelNumberStore.formatDisplayNumber(1))
+        assertEquals("012", ChannelNumberStore.formatDisplayNumber(12))
+        assertEquals("122", ChannelNumberStore.formatDisplayNumber(122))
+        assertEquals("1250", ChannelNumberStore.formatDisplayNumber(1250))
+
+        assertEquals("001  Sony SAB HD", ChannelNumberStore.formatChannelDisplayTitle("Sony SAB HD", 1))
+        assertEquals("002  Sony SAB", ChannelNumberStore.formatChannelDisplayTitle("Sony SAB", 2))
+        assertEquals("045  Colors", ChannelNumberStore.formatChannelDisplayTitle("Colors", 45))
+        assertEquals("1250  Animal Planet", ChannelNumberStore.formatChannelDisplayTitle("Animal Planet", 1250))
+
+        assertEquals("Aastha", ChannelNumberStore.formatChannelDisplayTitle("Aastha", null))
+        assertEquals("Aastha", ChannelNumberStore.formatChannelDisplayTitle("Aastha", 0))
+    }
 }

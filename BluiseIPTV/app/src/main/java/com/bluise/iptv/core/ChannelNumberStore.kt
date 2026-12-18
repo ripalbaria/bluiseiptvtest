@@ -1,6 +1,9 @@
 package com.bluise.iptv.core
 
 import android.content.Context
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import java.util.Locale
 
 /**
@@ -13,6 +16,35 @@ object ChannelNumberStore {
     const val PREFS_CHANNEL_NUMBERS = "iptv_channel_numbers"
     const val MIN_CHANNEL_NUMBER = 1
     const val MAX_CHANNEL_NUMBER = 9999
+    private const val COLOR_NUMBER_GOLD = 0xFFE0B84C.toInt()
+
+    fun formatDisplayNumber(number: Int): String = number.toString().padStart(3, '0')
+
+    fun formatChannelDisplayTitle(channelName: String, assignedNumber: Int?): String {
+        if (assignedNumber == null || assignedNumber !in MIN_CHANNEL_NUMBER..MAX_CHANNEL_NUMBER) {
+            return channelName
+        }
+        return "${formatDisplayNumber(assignedNumber)}  $channelName"
+    }
+
+    /**
+     * Styles only the zero-padded channel number prefix in soft Gold/Amber while preserving
+     * the TextView's existing size, boldness, and color for the channel name.
+     */
+    fun buildStyledChannelTitle(channelName: String, assignedNumber: Int?): CharSequence {
+        if (assignedNumber == null || assignedNumber !in MIN_CHANNEL_NUMBER..MAX_CHANNEL_NUMBER) {
+            return channelName
+        }
+        val padded = formatDisplayNumber(assignedNumber)
+        return SpannableString("$padded  $channelName").apply {
+            setSpan(
+                ForegroundColorSpan(COLOR_NUMBER_GOLD),
+                0,
+                padded.length,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+        }
+    }
 
     fun buildChannelKey(channel: Channel, playlistName: String? = null): String {
         val cleanPlaylist = playlistName?.trim().orEmpty()

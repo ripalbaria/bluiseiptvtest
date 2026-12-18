@@ -13,6 +13,7 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.bluise.iptv.R
 import com.bluise.iptv.core.Channel
+import com.bluise.iptv.core.ChannelNumberStore
 import com.bluise.iptv.core.EpgManager
 import com.bluise.iptv.core.EpgProgram
 import com.bumptech.glide.Glide
@@ -117,11 +118,7 @@ class ChannelAdapter(
                 focusBackground.color = if (itemView.hasFocus()) COLOR_ROW_FOCUSED else Color.TRANSPARENT
             }
             val assignedNumber = channelNumberProvider?.invoke(channel)
-            tvChannelName.text = if (assignedNumber != null) {
-                "[$assignedNumber] ${channel.name}"
-            } else {
-                channel.name
-            }
+            tvChannelName.text = ChannelNumberStore.buildStyledChannelTitle(channel.name, assignedNumber)
             tvChannelName.setTextColor(Color.WHITE)
 
             if (!channel.logoUrl.isNullOrEmpty()) {

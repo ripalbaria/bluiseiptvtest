@@ -23,6 +23,7 @@ import androidx.media3.ui.PlayerView
 import com.bluise.iptv.R
 import com.bluise.iptv.TvManager
 import com.bluise.iptv.core.Channel
+import com.bluise.iptv.core.ChannelNumberStore
 import com.bluise.iptv.core.EpgManager
 import com.bluise.iptv.core.EpgProgram
 import com.bumptech.glide.Glide
@@ -93,6 +94,7 @@ class PlayerHudController(
 
     private var playerProvider: () -> Player? = { null }
     private var channelProvider: () -> Channel? = { null }
+    private var channelNumberProvider: (Channel) -> Int? = { null }
     private var catchupProgramProvider: () -> EpgProgram? = { null }
     private var isFullscreenProvider: () -> Boolean = { false }
     private var onCatchupActionClick: () -> Unit = {}
@@ -110,6 +112,7 @@ class PlayerHudController(
         playerView: PlayerView?,
         playerProvider: () -> Player?,
         channelProvider: () -> Channel?,
+        channelNumberProvider: (Channel) -> Int? = { null },
         catchupProgramProvider: () -> EpgProgram?,
         isFullscreenProvider: () -> Boolean,
         onSeekTo: (Long) -> Unit,
@@ -124,6 +127,7 @@ class PlayerHudController(
     ) {
         this.playerProvider = playerProvider
         this.channelProvider = channelProvider
+        this.channelNumberProvider = channelNumberProvider
         this.catchupProgramProvider = catchupProgramProvider
         this.isFullscreenProvider = isFullscreenProvider
         this.onCatchupActionClick = onCatchupActionClick
@@ -506,7 +510,8 @@ class PlayerHudController(
             return
         }
 
-        epgChannelName?.text = channel.name
+        val assignedNumber = channelNumberProvider(channel)
+        epgChannelName?.text = ChannelNumberStore.buildStyledChannelTitle(channel.name, assignedNumber)
 
         val logoUrl = channel.logoUrl
         if (!logoUrl.isNullOrEmpty()) {
@@ -534,6 +539,7 @@ class PlayerHudController(
         if (catchupProgram != null) {
             hasCachedLiveStrip = false
             epgStripLayout?.visibility = View.VISIBLE
+            epgCurrentProgress?.visibility = View.VISIBLE
             val startStr = osdTimeFormat.format(Date(catchupProgram.startMs))
             val endStr = if (catchupProgram.endMs > 0L) osdTimeFormat.format(Date(catchupProgram.endMs)) else ""
             epgCurrentTime?.text = if (endStr.isNotEmpty()) "$startStr - $endStr" else startStr
@@ -580,6 +586,7 @@ class PlayerHudController(
 
             if (currentShow != null) {
                 epgStripLayout?.visibility = View.VISIBLE
+                epgCurrentProgress?.visibility = View.VISIBLE
                 val startStr = osdTimeFormat.format(Date(currentShow.startMs))
                 val endStr = osdTimeFormat.format(Date(currentShow.endMs))
                 epgCurrentTime?.text = "$startStr - $endStr"
@@ -595,12 +602,19 @@ class PlayerHudController(
                     epgNextTitle?.text = "No upcoming show"
                 }
             } else {
-                epgStripLayout?.visibility = View.GONE
+                epgStripLayout?.visibility = View.VISIBLE
+                epgCurrentTitle?.text = "No EPG teleguide"
+                epgCurrentTime?.text = ""
+                epgCurrentProgress?.progress = 0
+                epgCurrentProgress?.visibility = View.GONE
+                epgNextTime?.text = ""
+                epgNextTitle?.text = "No upcoming show"
             }
         }
 
         if (currentShow != null) {
             epgStripLayout?.visibility = View.VISIBLE
+            epgCurrentProgress?.visibility = View.VISIBLE
             val totalDuration = currentShow.endMs - currentShow.startMs
             val elapsed = now - currentShow.startMs
             if (totalDuration > 0 && elapsed > 0) {
@@ -609,6 +623,12 @@ class PlayerHudController(
             } else {
                 epgCurrentProgress?.progress = 0
             }
+        } else {
+            epgStripLayout?.visibility = View.VISIBLE
+            epgCurrentTitle?.text = "No EPG teleguide"
+            epgCurrentTime?.text = ""
+            epgCurrentProgress?.progress = 0
+            epgCurrentProgress?.visibility = View.GONE
         }
     }
 

@@ -680,6 +680,9 @@ class MainActivity : AppCompatActivity() {
             playerView = playerView,
             playerProvider = { playbackController.player },
             channelProvider = { playbackController.currentPlayingChannel },
+            channelNumberProvider = { ch ->
+                ChannelNumberStore.getNumber(ch, channelNumbersMap, resolveChannelPlaylistName(ch))
+            },
             catchupProgramProvider = { playbackController.activeCatchupProgram },
             isFullscreenProvider = { isFullscreen },
             onSeekTo = { playbackController.seekTo(it) },
