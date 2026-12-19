@@ -481,7 +481,8 @@ class PlaybackController(
             override fun onTracksChanged(tracks: Tracks) {
                 if (isManualTrackOverride) return
                 val activePlayer = player ?: return
-                lockConfiguredVideoTrackIfNeeded(activePlayer, tracks, readVideoMode())
+                val videoMode = if (lastAppliedVideoMode >= 0) lastAppliedVideoMode else readVideoMode()
+                lockConfiguredVideoTrackIfNeeded(activePlayer, tracks, videoMode)
             }
         }
     }

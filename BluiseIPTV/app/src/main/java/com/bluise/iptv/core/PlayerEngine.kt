@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
 import androidx.annotation.OptIn
@@ -41,15 +42,22 @@ import okhttp3.Dispatcher
 import okhttp3.Dns
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.dnsoverhttps.DnsOverHttps
 import java.io.IOException
 import java.net.InetAddress
 import java.net.URI
 import java.nio.ByteBuffer
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -76,6 +84,11 @@ class PlayerEngine {
         private const val PROBE_CACHE_TTL_MS = 3 * 60 * 1000L
         private const val DOH_CACHE_TTL_MS = 5 * 60 * 1000L
         private const val MAX_DOH_CACHE_SIZE = 256
+        private const val UTC_CLOCK_CACHE_TTL_MS = 5 * 60 * 1000L
+        private const val UTC_TIMING_HOST = "time.akamai.com"
+        private const val UTC_PREWARM_TIMEOUT_SEC = 4L
+        private const val LIVE_TARGET_OFFSET_MS = 40_000L
+        private const val LIVE_MAX_OFFSET_MS = 50_000L
 
         /**
          * Cookie conflict rule (same cookie name M3U me bhi ho aur server ne bhi bheji ho):
@@ -377,6 +390,175 @@ class PlayerEngine {
 
         private val loadErrorPolicy = DefaultLoadErrorHandlingPolicy(3)
 
+        // ---------------- UTC Timing Cache (eliminates per-zap time.akamai.com/?iso RTT) ----------------
+
+        private val ISO_8601_PATTERN = Regex(
+            "^(\\d{4})-(\\d{2})-(\\d{2})[Tt ](\\d{2}):(\\d{2}):(\\d{2})(?:[.,](\\d{1,9}))?\\s*(Z|z|[+-]\\d{2}:?\\d{2})?\\z"
+        )
+        private val UTC_TEXT_MEDIA_TYPE = "text/plain; charset=utf-8".toMediaType()
+
+        private data class UtcClockAnchor(val offsetMs: Long, val syncedAtElapsedMs: Long)
+
+        @Volatile
+        private var utcClockAnchor: UtcClockAnchor? = null
+
+        @Volatile
+        private var utcPrewarmStarted: Boolean = false
+
+        internal fun isUtcTimingRequest(url: HttpUrl): Boolean =
+            url.host.equals(UTC_TIMING_HOST, ignoreCase = true) &&
+                url.query?.contains("iso", ignoreCase = true) == true
+
+        internal fun parseIso8601UtcMs(raw: String?): Long? {
+            val text = raw?.trim()
+                ?.trimStart('\uFEFF')
+                ?.trim()
+                ?.lineSequence()
+                ?.firstOrNull()
+                ?.trim()
+                .orEmpty()
+            if (text.isEmpty()) return null
+            val match = ISO_8601_PATTERN.matchEntire(text) ?: return null
+            val g = match.groupValues
+            val datePrefix = "${g[1]}-${g[2]}-${g[3]}T${g[4]}:${g[5]}:${g[6]}"
+            val baseMs = try {
+                val format = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US)
+                format.isLenient = false
+                format.timeZone = TimeZone.getTimeZone("UTC")
+                format.parse(datePrefix)?.time
+            } catch (_: Exception) {
+                null
+            } ?: return null
+
+            val fractionMs = g[7].takeIf { it.isNotEmpty() }
+                ?.let { (it + "000").substring(0, 3).toLongOrNull() } ?: 0L
+            val tz = g[8]
+            val tzOffsetMs = if (tz.isEmpty() || tz.equals("Z", ignoreCase = true)) {
+                0L
+            } else {
+                val sign = if (tz[0] == '-') -1L else 1L
+                val digits = tz.substring(1).replace(":", "")
+                if (digits.length != 4) return null
+                val hours = digits.substring(0, 2).toLongOrNull() ?: return null
+                val minutes = digits.substring(2, 4).toLongOrNull() ?: return null
+                sign * (hours * 60L + minutes) * 60_000L
+            }
+            return baseMs + fractionMs - tzOffsetMs
+        }
+
+        internal fun formatIso8601Utc(epochMs: Long): String {
+            val format = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
+            format.timeZone = TimeZone.getTimeZone("UTC")
+            return format.format(Date(epochMs))
+        }
+
+        internal fun getCachedUtcIso(elapsedNowMs: Long = SystemClock.elapsedRealtime()): String? {
+            val anchor = utcClockAnchor ?: return null
+            if (elapsedNowMs < anchor.syncedAtElapsedMs ||
+                (elapsedNowMs - anchor.syncedAtElapsedMs) > UTC_CLOCK_CACHE_TTL_MS
+            ) {
+                return null
+            }
+            return formatIso8601Utc(elapsedNowMs + anchor.offsetMs)
+        }
+
+        internal fun recordUtcIsoSample(
+            body: String?,
+            elapsedNowMs: Long = SystemClock.elapsedRealtime()
+        ): Boolean {
+            val serverMs = parseIso8601UtcMs(body) ?: return false
+            utcClockAnchor = UtcClockAnchor(offsetMs = serverMs - elapsedNowMs, syncedAtElapsedMs = elapsedNowMs)
+            return true
+        }
+
+        internal fun clearUtcClockCache() {
+            utcClockAnchor = null
+            utcPrewarmStarted = false
+        }
+
+        private val utcTimingInterceptor = Interceptor { chain ->
+            val request = chain.request()
+            if (!isUtcTimingRequest(request.url)) {
+                return@Interceptor chain.proceed(request)
+            }
+            val cachedIso = getCachedUtcIso()
+            if (cachedIso != null) {
+                return@Interceptor Response.Builder()
+                    .request(request)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .header("Cache-Control", "no-store")
+                    .body(cachedIso.toResponseBody(UTC_TEXT_MEDIA_TYPE))
+                    .build()
+            }
+            val response = chain.proceed(request)
+            if (response.isSuccessful) {
+                runCatching {
+                    val sample = response.peekBody(128).string()
+                    recordUtcIsoSample(sample)
+                }
+            }
+            response
+        }
+
+        fun prewarmUtcClock() {
+            if (getCachedUtcIso() != null || utcPrewarmStarted) return
+            utcPrewarmStarted = true
+            val request = Request.Builder()
+                .url("https://$UTC_TIMING_HOST/?iso")
+                .build()
+            okHttpClient.newBuilder()
+                .callTimeout(UTC_PREWARM_TIMEOUT_SEC, TimeUnit.SECONDS)
+                .build()
+                .newCall(request)
+                .enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        utcPrewarmStarted = false
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        response.use { res ->
+                            if (res.isSuccessful) {
+                                val recorded = runCatching {
+                                    recordUtcIsoSample(res.peekBody(128).string())
+                                }.getOrDefault(false)
+                                if (!recorded) utcPrewarmStarted = false
+                            } else {
+                                utcPrewarmStarted = false
+                            }
+                        }
+                    }
+                })
+        }
+
+        private val sharedExtractorsFactory: ExtractorsFactory by lazy {
+            val baseExtractorsFactory = DefaultExtractorsFactory()
+                .setConstantBitrateSeekingEnabled(true)
+                .setConstantBitrateSeekingAlwaysEnabled(true)
+                .setTsExtractorFlags(
+                    DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
+                        DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
+                )
+
+            object : ExtractorsFactory {
+                override fun createExtractors(): Array<Extractor> {
+                    return baseExtractorsFactory.createExtractors().map {
+                        if (it is MatroskaExtractor) VlcMkvExtractor(it) else it
+                    }.toTypedArray()
+                }
+
+                override fun createExtractors(
+                    uri: Uri,
+                    responseHeaders: MutableMap<String, MutableList<String>>
+                ): Array<Extractor> {
+                    return baseExtractorsFactory.createExtractors(uri, responseHeaders).map {
+                        if (it is MatroskaExtractor) VlcMkvExtractor(it) else it
+                    }.toTypedArray()
+                }
+            }
+        }
+
         // ---------------- Channel client (headers har hop par, 302 redirect ke baad bhi) ----------------
 
         /**
@@ -394,6 +576,7 @@ class PlayerEngine {
         ): OkHttpClient {
             val builder = okHttpClient.newBuilder()
                 .cookieJar(jar)
+                .addInterceptor(utcTimingInterceptor)
             if (callTimeoutSec > 0) builder.callTimeout(callTimeoutSec, TimeUnit.SECONDS)
 
             return builder.addNetworkInterceptor { chain ->
@@ -494,11 +677,14 @@ class PlayerEngine {
                 .getSharedPreferences(PREFS_AUDIO_SYNC, Context.MODE_PRIVATE)
             val key = buildAudioSyncKey(channel)
             if (!prefs.contains(key)) return 0L
-            val rawValue = prefs.all[key]
-            val offset = when (rawValue) {
-                is Number -> rawValue.toLong()
-                is String -> rawValue.toLongOrNull() ?: 0L
-                else -> 0L
+            val offset = try {
+                prefs.getLong(key, 0L)
+            } catch (_: ClassCastException) {
+                when (val rawValue = prefs.all[key]) {
+                    is Number -> rawValue.toLong()
+                    is String -> rawValue.toLongOrNull() ?: 0L
+                    else -> 0L
+                }
             }
             return offset.coerceIn(-MAX_AUDIO_SYNC_MS, MAX_AUDIO_SYNC_MS)
         }
@@ -882,32 +1068,7 @@ class PlayerEngine {
                 .setUserAgent(userAgent)
                 .setDefaultRequestProperties(headers)
 
-            val baseExtractorsFactory = DefaultExtractorsFactory()
-                .setConstantBitrateSeekingEnabled(true)
-                .setConstantBitrateSeekingAlwaysEnabled(true)
-                .setTsExtractorFlags(
-                    DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
-                        DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
-                )
-
-            val extractorsFactory = object : ExtractorsFactory {
-                override fun createExtractors(): Array<Extractor> {
-                    return baseExtractorsFactory.createExtractors().map {
-                        if (it is MatroskaExtractor) VlcMkvExtractor(it) else it
-                    }.toTypedArray()
-                }
-
-                override fun createExtractors(
-                    uri: Uri,
-                    responseHeaders: MutableMap<String, MutableList<String>>
-                ): Array<Extractor> {
-                    return baseExtractorsFactory.createExtractors(uri, responseHeaders).map {
-                        if (it is MatroskaExtractor) VlcMkvExtractor(it) else it
-                    }.toTypedArray()
-                }
-            }
-
-            val mediaSourceFactory = DefaultMediaSourceFactory(context, extractorsFactory)
+            val mediaSourceFactory = DefaultMediaSourceFactory(context, sharedExtractorsFactory)
                 .setDataSourceFactory(httpDataSourceFactory)
                 .setLoadErrorHandlingPolicy(loadErrorPolicy)
 
@@ -932,8 +1093,8 @@ class PlayerEngine {
             if (isLiveStream) {
                 builder.setLiveConfiguration(
                     MediaItem.LiveConfiguration.Builder()
-                        .setTargetOffsetMs(40_000)
-                        .setMaxOffsetMs(50_000)
+                        .setTargetOffsetMs(LIVE_TARGET_OFFSET_MS)
+                        .setMaxOffsetMs(LIVE_MAX_OFFSET_MS)
                         .setMinPlaybackSpeed(1f)
                         .setMaxPlaybackSpeed(1f)
                         .build()
@@ -1250,6 +1411,11 @@ class PlayerEngine {
         }
 
         internal fun inferMimeType(url: String): String? {
+            val pathOnly = url.substringBefore('?').substringBefore('#')
+            when {
+                pathOnly.endsWith(".mpd", ignoreCase = true) -> return MimeTypes.APPLICATION_MPD
+                pathOnly.endsWith(".m3u8", ignoreCase = true) -> return MimeTypes.APPLICATION_M3U8
+            }
             val uri = runCatching { Uri.parse(url) }.getOrNull()
             if (uri != null) {
                 when (Util.inferContentType(uri)) {
@@ -1283,11 +1449,12 @@ class PlayerEngine {
         ): DefaultDrmSessionManager? {
             val licenseUrl = channel.drmLicenseUrl?.trim().orEmpty()
             val drmScheme = channel.drmScheme?.trim()?.lowercase().orEmpty()
-            val localKeys = extractClearKeyPairs(channel)
 
             return runCatching {
+                val isInlineJson = licenseUrl.startsWith("{") && licenseUrl.contains("\"keys\"")
+                val localKeys = if (isInlineJson) emptyMap() else extractClearKeyPairs(channel)
                 when {
-                    licenseUrl.startsWith("{") && licenseUrl.contains("\"keys\"") -> {
+                    isInlineJson -> {
                         val callback = LocalMediaDrmCallback(licenseUrl.toByteArray(Charsets.UTF_8))
                         DefaultDrmSessionManager.Builder()
                             .setUuidAndExoMediaDrmProvider(C.CLEARKEY_UUID, FrameworkMediaDrm.DEFAULT_PROVIDER)

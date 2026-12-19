@@ -6,6 +6,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import java.net.InetAddress
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -347,5 +348,58 @@ class PlayerEngineConfigTest {
 
         val singleSw = listOf(swGoogle)
         assertEquals(singleSw, PlayerEngine.prioritizeHardwareDecoders(singleSw))
+    }
+
+    @Test
+    fun utcTimingRequest_matchesOnlyAkamaiIsoEndpoint() {
+        assertTrue(PlayerEngine.isUtcTimingRequest("https://time.akamai.com/?iso".toHttpUrl()))
+        assertTrue(PlayerEngine.isUtcTimingRequest("http://time.akamai.com/?iso=1".toHttpUrl()))
+        assertFalse(PlayerEngine.isUtcTimingRequest("https://time.akamai.com/".toHttpUrl()))
+        assertFalse(PlayerEngine.isUtcTimingRequest("https://example.com/?iso".toHttpUrl()))
+        assertFalse(
+            PlayerEngine.isUtcTimingRequest(
+                "https://jiotvbpkstb.cdn.jio.com/bpk-tv/Star_Plus_HD_BTS/WDVLive/index.mpd".toHttpUrl()
+            )
+        )
+    }
+
+    @Test
+    fun utcClockCache_parsesAdvancesExpiresAndRejectsInvalid() {
+        PlayerEngine.clearUtcClockCache()
+        assertNull(PlayerEngine.getCachedUtcIso(elapsedNowMs = 1_000L))
+        assertFalse(PlayerEngine.recordUtcIsoSample("not-a-timestamp", elapsedNowMs = 1_000L))
+        assertNull(PlayerEngine.getCachedUtcIso(elapsedNowMs = 1_000L))
+
+        assertTrue(PlayerEngine.recordUtcIsoSample("\uFEFF2026-12-19T06:00:00.250Z\n", elapsedNowMs = 10_000L))
+        assertEquals("2026-12-19T06:00:00Z", PlayerEngine.getCachedUtcIso(elapsedNowMs = 10_000L))
+        assertEquals("2026-12-19T06:02:30Z", PlayerEngine.getCachedUtcIso(elapsedNowMs = 160_000L))
+        // Expires after 5 minutes (300_000 ms)
+        assertNull(PlayerEngine.getCachedUtcIso(elapsedNowMs = 310_001L))
+        // Clock rollback miss
+        assertNull(PlayerEngine.getCachedUtcIso(elapsedNowMs = 9_999L))
+
+        // Timezone offset (+05:30) converts to UTC
+        val istMs = PlayerEngine.parseIso8601UtcMs("2026-12-19T11:30:00+05:30")
+        assertNotNull(istMs)
+        assertEquals("2026-12-19T06:00:00Z", PlayerEngine.formatIso8601Utc(istMs!!))
+
+        PlayerEngine.clearUtcClockCache()
+    }
+
+    @Test
+    fun inferMimeType_fastPathMatchesDashAndHlsExtensions() {
+        assertEquals(
+            MimeTypes.APPLICATION_MPD,
+            PlayerEngine.inferMimeType("https://jiotvbpkstb.cdn.jio.com/bpk-tv/Star_Plus_HD_BTS/WDVLive/index.mpd")
+        )
+        assertEquals(
+            MimeTypes.APPLICATION_MPD,
+            PlayerEngine.inferMimeType("https://cdn.example.com/live/ch.MPD?token=abc")
+        )
+        assertEquals(
+            MimeTypes.APPLICATION_M3U8,
+            PlayerEngine.inferMimeType("https://cdn.example.com/live/index.m3u8?exp=123")
+        )
+        assertNull(PlayerEngine.inferMimeType("https://cdn.example.com/movie.mp4"))
     }
 }

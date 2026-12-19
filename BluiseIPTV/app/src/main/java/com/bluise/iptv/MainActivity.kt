@@ -245,6 +245,7 @@ class MainActivity : AppCompatActivity() {
             supportActionBar?.hide()
 
             PlayerEngine.configureDohFromPrefs(this)
+            PlayerEngine.prewarmUtcClock()
             playlistController.loadSavedState()
             channelNumbersMap.clear()
             channelNumbersMap.putAll(ChannelNumberStore.loadNumbers(this))
