@@ -12,6 +12,7 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -572,11 +573,13 @@ class PlayerEngine {
         private fun buildChannelClient(
             headers: Map<String, String>,
             jar: CookieJar,
-            callTimeoutSec: Long = 0L
+            callTimeoutSec: Long = 0L,
+            forceHttp1: Boolean = false
         ): OkHttpClient {
             val builder = okHttpClient.newBuilder()
                 .cookieJar(jar)
                 .addInterceptor(utcTimingInterceptor)
+            if (forceHttp1) builder.protocols(listOf(Protocol.HTTP_1_1))
             if (callTimeoutSec > 0) builder.callTimeout(callTimeoutSec, TimeUnit.SECONDS)
 
             return builder.addNetworkInterceptor { chain ->
@@ -809,6 +812,7 @@ class PlayerEngine {
             configureDohFromPrefs(context)
             activeProbeCall?.cancel()
             activeProbeCall = null
+            mainHandler.removeCallbacksAndMessages(null)
             setAudioSyncOffsetMs(getChannelAudioSyncMs(context, syncChannel))
             val currentGeneration = playbackGeneration.incrementAndGet()
 
@@ -960,6 +964,13 @@ class PlayerEngine {
 
                         val probeResult = detectUrlAndMimeFromResponse(url, res)
                         val resolvedIsLive = if (forceStaticVod) false else probeResult.isLive
+                        Log.d(
+                            TAG,
+                            "[VOD_DIAG] probe code=${res.code} proto=${res.protocol} ct=${res.header("Content-Type")} " +
+                                "cl=${res.header("Content-Length")} cr=${res.header("Content-Range")} " +
+                                "ar=${res.header("Accept-Ranges")} disp=${res.header("Content-Disposition")} " +
+                                "mime=${probeResult.mimeType} isLive=$resolvedIsLive url=${sanitizeUrlForLog(probeResult.url)}"
+                        )
                         if (!forceStaticVod && res.isSuccessful && probeResult.cacheable) {
                             putCachedProbeResult(
                                 originalUrl = url,
@@ -1061,8 +1072,13 @@ class PlayerEngine {
         ) {
             if (generation != playbackGeneration.get()) return
 
+            val useHttp1 = !isLiveStream && forcedMimeType == null
+            Log.d(
+                TAG,
+                "[VOD_DIAG] start url=${sanitizeUrlForLog(streamUrl)} mime=$forcedMimeType isLive=$isLiveStream http1=$useHttp1"
+            )
             // Har hop (302 redirect ke baad bhi) par headers lagte hain, aur cookie isi session ke jar se
-            val channelClient = buildChannelClient(headers, jar)
+            val channelClient = buildChannelClient(headers, jar, forceHttp1 = useHttp1)
 
             val httpDataSourceFactory = OkHttpDataSource.Factory(channelClient)
                 .setUserAgent(userAgent)
@@ -1082,6 +1098,25 @@ class PlayerEngine {
             player.setMediaSource(mediaSourceFactory.createMediaSource(mediaItemBuilder.build()))
             player.playWhenReady = true
             player.prepare()
+
+            if (!isLiveStream) {
+                val diagRunnable = object : Runnable {
+                    override fun run() {
+                        if (generation != playbackGeneration.get()) return
+                        val state = player.playbackState
+                        Log.d(
+                            TAG,
+                            "[VOD_DIAG] pos=${player.currentPosition}ms bufPos=${player.bufferedPosition}ms " +
+                                "totalBuf=${player.totalBufferedDuration}ms state=$state " +
+                                "playWhenReady=${player.playWhenReady} isPlaying=${player.isPlaying}"
+                        )
+                        if (state != Player.STATE_ENDED && state != Player.STATE_IDLE) {
+                            mainHandler.postDelayed(this, 2_000L)
+                        }
+                    }
+                }
+                mainHandler.postDelayed(diagRunnable, 2_000L)
+            }
         }
 
         internal fun buildMediaItemBuilder(
@@ -1222,8 +1257,13 @@ class PlayerEngine {
                     override fun seekMap(seekMap: SeekMap) {
                         val dur = seekMap.durationUs
                         mkvDurationUs = dur
+                        Log.d(
+                            TAG,
+                            "[VOD_DIAG] mkv seekMap isSeekable=${seekMap.isSeekable} durUs=$dur fileLen=$fileLength"
+                        )
                         if (!seekMap.isSeekable && dur != C.TIME_UNSET && dur > 0) {
                             usingFallbackSeekMap = true
+                            Log.d(TAG, "[VOD_DIAG] mkv usingFallbackSeekMap=true")
                             output.seekMap(object : SeekMap {
                                 override fun isSeekable(): Boolean = fileLength > 0
                                 override fun getDurationUs(): Long = mkvDurationUs
@@ -1262,6 +1302,10 @@ class PlayerEngine {
                             val newPos = (input.position + (diffUs * bytesPerUs).toLong())
                                 .coerceIn(4096L, fileLength - 65536L)
                             seekAttempts++
+                            Log.d(
+                                TAG,
+                                "[VOD_DIAG] mkv fallback RESULT_SEEK attempt=$seekAttempts clusterTimeUs=$clusterTimeUs targetUs=$targetSeekTimeUs newPos=$newPos"
+                            )
                             delegate.seek(newPos, targetSeekTimeUs)
                             seekPosition.position = newPos
                             return Extractor.RESULT_SEEK
@@ -1274,6 +1318,7 @@ class PlayerEngine {
             }
 
             override fun seek(position: Long, timeUs: Long) {
+                Log.d(TAG, "[VOD_DIAG] mkv seek pos=$position timeUs=$timeUs fallback=$usingFallbackSeekMap")
                 targetSeekTimeUs = timeUs
                 seekAttempts = 0
                 pendingClusterSync = usingFallbackSeekMap && position > 0L
