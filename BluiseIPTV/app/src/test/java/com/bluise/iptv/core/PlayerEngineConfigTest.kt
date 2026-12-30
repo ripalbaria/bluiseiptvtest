@@ -402,4 +402,22 @@ class PlayerEngineConfigTest {
         )
         assertNull(PlayerEngine.inferMimeType("https://cdn.example.com/movie.mp4"))
     }
+
+    @Test
+    fun shouldForceHttp1ForPlayback_onlyTargetsProgressiveVod() {
+        assertTrue(PlayerEngine.shouldForceHttp1ForPlayback(isLiveStream = false, forcedMimeType = null))
+        assertFalse(PlayerEngine.shouldForceHttp1ForPlayback(isLiveStream = true, forcedMimeType = null))
+        assertFalse(
+            PlayerEngine.shouldForceHttp1ForPlayback(
+                isLiveStream = true,
+                forcedMimeType = MimeTypes.APPLICATION_MPD
+            )
+        )
+        assertFalse(
+            PlayerEngine.shouldForceHttp1ForPlayback(
+                isLiveStream = false,
+                forcedMimeType = MimeTypes.APPLICATION_M3U8
+            )
+        )
+    }
 }
